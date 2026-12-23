@@ -1,0 +1,41 @@
+# Strict zero-binaries policy: never commit checkouts, firmware blobs, IPSWs, or build outputs.
+checkouts/
+inputs/
+out/
+build/
+.cache/
+
+# Proprietary firmware & Apple images
+*.bin
+*.fw
+*.mbn
+*.tlv
+*.img
+*.ipsw
+*.dmg
+*.aea
+*.dbr
+*.trustcache
+*.kernelcache
+
+# Build artifacts & Mach-O / ELF / UEFI binaries
+*.o
+*.a
+*.efi
+*.fd
+*.dtb
+*.macho
+*.elf
+*.cpo
+*.log
+
+# Local secrets / machine-specific config
+unixnu.local.toml
+.env.local
+
+# OS / Editor files
+.DS_Store
+__pycache__/
+*.pyc
+.vscode/
+.idea/

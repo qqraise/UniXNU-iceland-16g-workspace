@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+WS_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=../repos.env
+source "$WS_ROOT/repos.env"
+
+export PATH="/opt/homebrew/opt/lld/bin:/opt/homebrew/opt/llvm/bin:/opt/homebrew/bin:$PATH"
+# Fix #1: Xcode 26.3 clang compatibility (-Wno-unnecessary-virtual-specifier)
+export CCC_OVERRIDE_OPTIONS="# +-Wno-unknown-warning-option"
+
+ATH_DIR="$WS_ROOT/checkouts/UniXNU-sheng/drivers/Ath12kWifi"
+ATH_OUT="$WS_ROOT/checkouts/UniXNU/out/iceland/ath12k-wifi-macos27"
+TREE="$WS_ROOT/checkouts/UniXNU/out/iceland/macos-27.3-26C5035r/iceland_macos/tree"
+
+if [ ! -d "$TREE/scripts" ]; then
+  echo "ERROR: Build tree not found at $TREE. Run ./scripts/setup-workspace.sh first."
+  exit 1
+fi
+
+# Fix #3a: Redirect git.kernel.org linux-stable to TUNA mirror if configured
+if [ -n "$LINUX_STABLE_MIRROR" ]; then
+  echo "==> Using linux-stable mirror: $LINUX_STABLE_MIRROR"
+  export GIT_CONFIG_COUNT=1
+  export GIT_CONFIG_KEY_0="url.${LINUX_STABLE_MIRROR}.insteadOf"
+  export GIT_CONFIG_VALUE_0="https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git"
+fi
+
+echo "==> Fetching Ath12kWifi upstream sources (Linux v7.0.14 + FreeBSD)..."
+set +e
+bash "$ATH_DIR/tools/fetch-sources.sh"
+fetch_rc=$?
+set -e
+
+# Fix #3b: FreeBSD branch head moves ahead of locked commit; pin explicitly if needed
+if [ "$fetch_rc" -ne 0 ] && [ -d "$ATH_DIR/deps/freebsd/.git" ]; then
+  echo "==> Pinning deps/freebsd to locked commit $ATH12K_FREEBSD_COMMIT..."
+  git -C "$ATH_DIR/deps/freebsd" fetch --depth 1 origin "$ATH12K_FREEBSD_COMMIT"
+  git -C "$ATH_DIR/deps/freebsd" checkout FETCH_HEAD
+  bash "$ATH_DIR/tools/fetch-sources.sh"
+elif [ "$fetch_rc" -ne 0 ]; then
+  echo "ERROR: fetch-sources.sh failed (rc=$fetch_rc)"
+  exit "$fetch_rc"
+fi
+
+echo "==> Compiling Ath12kWifi kernel objects into $ATH_OUT..."
+cd "$TREE"
+PYTHONPATH="$TREE/scripts" python3 "$WS_ROOT/checkouts/UniXNU-sheng/scripts/build-ath12k-wifi.py" "$ATH_DIR" "$ATH_OUT"
+
+count="$(find "$ATH_OUT" -maxdepth 1 -name '*.o' | wc -l | tr -d ' ')"
+echo "==> Done! Built $count Ath12kWifi .o objects in $ATH_OUT"
