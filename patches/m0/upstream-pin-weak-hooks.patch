@@ -1,0 +1,67 @@
+diff --git a/package/KeyStoreProbe.cpp b/package/KeyStoreProbe.cpp
+index 7f20f89..ee29e33 100644
+--- a/package/KeyStoreProbe.cpp
++++ b/package/KeyStoreProbe.cpp
+@@ -158,4 +158,35 @@ void native_keystore_probe(void) {
+     native_keystore_stage = 3;
+     native_keystore_checkpoint();
+ }
++int native_aks_per_user_not_found(void) {
++    static int cached = -2;
++    if (cached == -2) {
++#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
++        int mode = 1;
++#else
++        int mode = 0;
++#endif
++        unsigned value = 0;
++        if (PE_parse_boot_argn("aks-user-notfound", &value, sizeof(value)))
++            mode = (value != 0) ? 1 : 0;
++        cached = mode;
++    }
++    return cached;
++}
++int native_aks_soft_screen_lock(void) {
++    static int cached = -2;
++    if (cached == -2) {
++#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
++        int mode = 1;
++#else
++        int mode = 0;
++#endif
++        unsigned value = 0;
++        if (PE_parse_boot_argn("aks-screen-lock", &value, sizeof(value)))
++            mode = (value != 0) ? 1 : 0;
++        cached = mode;
++    }
++    return cached;
++}
++void native_aks_call_detail(uint32_t, uint32_t, uint64_t, int32_t) {}
+ }
+diff --git a/package/build-iceland-legacy-display.py b/package/build-iceland-legacy-display.py
+index 01d165c..f5cc00e 100644
+--- a/package/build-iceland-legacy-display.py
++++ b/package/build-iceland-legacy-display.py
+@@ -486,6 +486,22 @@ extern "C" int boot_progress_pulse_anchor(uintptr_t,uint64_t,unsigned,unsigned,u
+  * Remove each iceland_*_probe stub as its real driver archive is added. */
+ extern "C" uint32_t native_ufs_dpu_map(unsigned,const uint64_t *,unsigned) {return 0;}
+ extern "C" volatile uint32_t native_ufs_dpu_state = 0;
++/* Phase M0 upstream-pin compatibility (newer ArmCpu/Adreno740 weak imports; XNU sheng
++ * idle/scheduler patches are not selected on iceland, so expose inert defaults). */
++extern "C" volatile uint32_t native_legacy_panel_off = 0;
++extern "C" volatile uint32_t native_external_display_active = 0;
++extern "C" volatile uint32_t sheng_system_sleeping = 0;
++extern "C" bool sheng_sched_has_active_gpu_render(void) {return false;}
++extern "C" void sheng_sched_note_gpu_client_thread(void) {}
++extern "C" void *arm64_platform_idle_enter_hook = nullptr;
++extern "C" void *arm64_platform_idle_resume_hook = nullptr;
++struct NativeUfsStoreRun { uint64_t rel; uint32_t blocks; void *dst; };
++extern "C" int native_ufs_store_read(uint64_t, uint32_t, void *);
++extern "C" int native_ufs_store_readv(const NativeUfsStoreRun *runs, uint32_t count) {
++    for (uint32_t i = 0; i < count; ++i)
++        if (!native_ufs_store_read(runs[i].rel, runs[i].blocks, runs[i].dst)) return 0;
++    return 1;
++}
+ ''')
+     compile_cpp(support_src, out / 'LegacyDisplaySupport27.o')
+ 

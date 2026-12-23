@@ -1,0 +1,160 @@
+diff --git a/NativeRamBlock.cpp b/NativeRamBlock.cpp
+index 1e6c5cf..0b80dc9 100644
+--- a/NativeRamBlock.cpp
++++ b/NativeRamBlock.cpp
+@@ -18,6 +18,9 @@
+ #include <kern/clock.h>
+ #include <kern/thread_call.h>
+ #include <pexpert/pexpert.h>
++#if XNU_TARGET_OS_OSX
++#include "StorageProtocol.h"
++#endif
+ #include "SparseDisk.h"
+ #include "PersistOverlay.h"
+ #include "DirectDisk.h"
+@@ -457,6 +460,9 @@ bool NativeRamBlock::start(IOService *provider)
+   }
+   OSSafeReleaseNULL(medium);
+   OSSafeReleaseNULL(characteristics);
++#if XNU_TARGET_OS_OSX
++  ramBlockPublishProtocol(this, isBig);
++#endif
+   // Transfer limits for IOBlockStorageDriver, which otherwise splits every request into 256 blocks (128 KiB): each piece pays the
+   // storage stack, the gate and a store command of its own. This device copies through its stage buffers and never DMAs from the
+   // caller's memory, so 4 MiB requests in any number of segments are fine; the store still sees runs of at most kStagePages pages.
+diff --git a/README.md b/README.md
+index 5303810..d4e79d6 100644
+--- a/README.md
++++ b/README.md
+@@ -9,6 +9,10 @@ Type`), which XNU reads through DKIOCISSOLIDSTATE for its I/O throttle periods,
+ read-ahead and page-in cluster sizes, and the swap thresholds when the swap
+ files live on it.
+ 
++On macOS, packed Data disks larger than 2 GiB require a UFS store for writes.
++They report `UFS` and `Internal` in `Protocol Characteristics` before registration,
++so Disk Arbitration can identify the internal disk during APFS discovery.
++
+ Build and interface details: [documentation](https://unixnu.com/drivers/ram-block). Component sources and dependencies: [catalog](https://unixnu.com/reference/components).
+ 
+ ## Direct mode
+diff --git a/StorageProtocol.h b/StorageProtocol.h
+new file mode 100644
+index 0000000..d1ecfd3
+--- /dev/null
++++ b/StorageProtocol.h
+@@ -0,0 +1,20 @@
++// SPDX-License-Identifier: BSD-2-Clause-Patent
++#pragma once
++#include <IOKit/storage/IOStorageProtocolCharacteristics.h>
++
++// APFS probes the seed before attachStore(). Only a large seed requires the UFS store for writes.
++// Reporting Virtual Interface would classify Data as a disk image.
++static void ramBlockPublishProtocol(IOService *device, bool isBig) {
++  if (!isBig) return;
++  OSDictionary *protocol = OSDictionary::withCapacity(2);
++  if (!protocol) return;
++  OSString *type = OSString::withCString("UFS");
++  OSString *location = OSString::withCString(kIOPropertyInternalKey);
++  if (type && location && protocol->setObject(kIOPropertyPhysicalInterconnectTypeKey, type) &&
++      protocol->setObject(kIOPropertyPhysicalInterconnectLocationKey, location)) {
++    device->setProperty(kIOPropertyProtocolCharacteristicsKey, protocol);
++  }
++  OSSafeReleaseNULL(location);
++  OSSafeReleaseNULL(type);
++  protocol->release();
++}
+diff --git a/Test/protocol.cpp b/Test/protocol.cpp
+new file mode 100644
+index 0000000..5a4c8be
+--- /dev/null
++++ b/Test/protocol.cpp
+@@ -0,0 +1,76 @@
++// SPDX-License-Identifier: BSD-2-Clause-Patent
++// Exercise the pre-registration properties with the macOS SDK keys and retaining IOKit stand-ins.
++#include <cassert>
++#include <cstdio>
++#include <map>
++#include <string>
++
++static int live, step, failAt;
++static bool fail() { return ++step == failAt; }
++
++struct Object {
++  int refs = 1;
++  Object() { ++live; }
++  virtual ~Object() { --live; }
++  void release() { if (!--refs) delete this; }
++};
++#define OSSafeReleaseNULL(p) do { if (p) (p)->release(); (p) = nullptr; } while (0)
++
++struct OSString : Object {
++  std::string value;
++  explicit OSString(const char *s) : value(s) {}
++  static OSString *withCString(const char *s) { return fail() ? nullptr : new OSString(s); }
++};
++
++struct OSDictionary : Object {
++  std::map<std::string, OSString *> entries;
++  static OSDictionary *withCapacity(unsigned) { return fail() ? nullptr : new OSDictionary; }
++  bool setObject(const char *key, OSString *s) {
++    if (fail()) return false;
++    ++s->refs;
++    entries.emplace(key, s);
++    return true;
++  }
++  ~OSDictionary() override { for (auto &item : entries) item.second->release(); }
++};
++
++struct IOService {
++  OSDictionary *protocol = nullptr;
++  bool setProperty(const char *key, OSDictionary *d) {
++    assert(!protocol && std::string(key) == "Protocol Characteristics");
++    if (fail()) return false;
++    ++d->refs;
++    protocol = d;
++    return true;
++  }
++  ~IOService() { OSSafeReleaseNULL(protocol); }
++};
++
++#include "../StorageProtocol.h"
++
++static void check(bool large, int fault) {
++  step = 0;
++  failAt = fault;
++  IOService device;
++  ramBlockPublishProtocol(&device, large);
++  assert(bool(device.protocol) == (large && !fault));
++  if (device.protocol) {
++    auto &entries = device.protocol->entries;
++    assert(entries.size() == 2);
++    assert(entries.at("Physical Interconnect")->value == "UFS");
++    assert(entries.at("Physical Interconnect Location")->value == "Internal");
++  }
++}
++
++int main() {
++  check(false, 0);
++  assert(!step && !live);
++  check(true, 0);
++  assert(!live);
++  const int steps = step;
++  for (int i = 1; i <= steps; ++i) {
++    check(true, i);
++    assert(!live);
++  }
++  puts("PASS: Data protocol, volatile disk, allocation and publication failures, release balance");
++}
+diff --git a/Test/sparse.cpp b/Test/sparse.cpp
+index 1a05d00..c954ca4 100644
+--- a/Test/sparse.cpp
++++ b/Test/sparse.cpp
+@@ -21,7 +21,7 @@ int main(){
+   if(which==0)bad[0]=0;
+   if(which==1)put32(bad,8,2);
+   if(which==2)put32(bad,12,16384);
+-  if(which==3)put64(bad,16,0x80001000);
++  if(which==3)put64(bad,16,(1ULL<<40)+4096);
+   if(which==4)put64(bad,24,65537);
+   if(which==5)put64(bad,32,1);
+   if(which==6)put64(bad,40,0);

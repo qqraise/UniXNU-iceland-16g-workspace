@@ -1,0 +1,388 @@
+diff --git a/package/touch/IcelandNvtProtocol.h b/package/touch/IcelandNvtProtocol.h
+--- a/package/touch/IcelandNvtProtocol.h
++++ b/package/touch/IcelandNvtProtocol.h
+@@ -10,7 +10,11 @@
+ #define NVT_MAX_PARTITIONS  32u
+ #define NVT_READ_MAX        4096u
+ #define NVT_MAX_FINGERS     10u
+-#define NVT_COORD_BUF_LEN   65u
++/* Phase M4: the NT36536 high-resolution report also carries the stylus block at
++ * registers 66..79 (p[SVC pen offset .. +14]) after the 60 finger bytes. */
++#define NVT_PEN_OFF         66u
++#define NVT_PEN_LEN         14u
++#define NVT_COORD_BUF_LEN   (NVT_PEN_OFF + NVT_PEN_LEN)  /* 80 bytes */
+ 
+ #define NVT_ERR_BUS         (-5)
+ #define NVT_ERR_PARAM       (-22)
+diff --git a/package/touch/IcelandNvtProtocol.c b/package/touch/IcelandNvtProtocol.c
+--- a/package/touch/IcelandNvtProtocol.c
++++ b/package/touch/IcelandNvtProtocol.c
+@@ -358,6 +358,9 @@
+ int nvt_read_coords_nt36536(struct nvt_chip *c, struct nvt_finger out[NVT_MAX_FINGERS],
+                             unsigned *out_count, uint8_t raw[NVT_COORD_BUF_LEN]) {
+     *out_count = 0;
++    /* Phase M4: read the full 80-byte report (60 finger bytes + stylus block
++     * at raw[66..79]).  The extra 15 bytes keep the finger parse unchanged and
++     * let IcelandTouchProbe decode the NT36536 pen block. */
+     int r = nvt_read(c, c->event_buf_addr, raw, NVT_COORD_BUF_LEN);
+     if (r) return r;
+     // OPD2513 NT36536 high-resolution coordinate packet (6 bytes per finger, 10 fingers at raw[0..59]),
+diff --git a/package/touch/IcelandTouchProbe.cpp b/package/touch/IcelandTouchProbe.cpp
+--- a/package/touch/IcelandTouchProbe.cpp
++++ b/package/touch/IcelandTouchProbe.cpp
+@@ -38,7 +38,25 @@
+     gTouchSinkCtx = ctx;
+     __atomic_store_n(&gTouchSinkFn, fn, __ATOMIC_RELEASE);
+ }
++
++// Phase M4: NT36536 active stylus state (icepen=1).  The touch worker writes
++// a coherent sample through a seqlock; NativeHidInput.cpp owns the stylus
++// IOHIDDevice (Pen usage page 0x0D / usage 0x02) and reads it from its work loop.
++volatile uint32_t native_pen_seq = 0;
++volatile uint32_t native_pen_flags = 0;
++volatile uint32_t native_pen_x = 0;
++volatile uint32_t native_pen_y = 0;
++volatile uint32_t native_pen_pressure = 0;
++volatile int32_t native_pen_tilt_x = 0;
++volatile int32_t native_pen_tilt_y = 0;
++volatile uint32_t native_pen_hid_reports = 0;
++static void (*gPenSinkFn)(void *) = nullptr;
++static void *gPenSinkCtx = nullptr;
++void native_pen_set_sink(void (*fn)(void *), void *ctx) {
++    gPenSinkCtx = ctx;
++    __atomic_store_n(&gPenSinkFn, fn, __ATOMIC_RELEASE);
+ }
++}
+ 
+ namespace {
+ volatile uint32_t gTouchWorkerReady = 0u;
+@@ -97,54 +115,60 @@
+ // native_touch_ys[i] from 0..20319 into HID Report 3's 0..32767 logical range.
+ static constexpr uint32_t kNativeHidMaxX = 30480u;
+ static constexpr uint32_t kNativeHidMaxY = 20320u;
++static constexpr uint32_t kPenHidMax = 32768u;
++static constexpr uint32_t kPenPressureMax = 16384u;
++static constexpr int32_t  kPenTiltMax = 60;
++static constexpr uint32_t kPenPalmUs = 300000u;
++static constexpr uint32_t kPenStaleUs = 500000u;
++static constexpr uint32_t kRawPanelShort = TB_PANEL_X_MAX; /* 24000 */
++static constexpr uint32_t kRawPanelLong  = TB_PANEL_Y_MAX; /* 33920 */
+ 
++void rawToHid(uint32_t rawShort, uint32_t rawLong, unsigned rotMode, unsigned flipMask,
++              uint32_t outMaxX, uint32_t outMaxY, uint32_t *outX, uint32_t *outY) {
++    uint32_t rx = rawShort >= kRawPanelShort ? kRawPanelShort - 1u : rawShort;
++    uint32_t ry = rawLong >= kRawPanelLong ? kRawPanelLong - 1u : rawLong;
++    uint32_t lx, ly, landMaxX, landMaxY;
++    switch (rotMode & 3u) {
++    case 0u:
++        lx = rx; ly = ry; landMaxX = kRawPanelShort; landMaxY = kRawPanelLong;
++        break;
++    case 1u:
++        lx = ry; ly = (kRawPanelShort - 1u) - rx;
++        landMaxX = kRawPanelLong; landMaxY = kRawPanelShort;
++        break;
++    case 2u:
++        lx = (kRawPanelShort - 1u) - rx; ly = (kRawPanelLong - 1u) - ry;
++        landMaxX = kRawPanelShort; landMaxY = kRawPanelLong;
++        break;
++    default:
++        lx = (kRawPanelLong - 1u) - ry; ly = rx;
++        landMaxX = kRawPanelLong; landMaxY = kRawPanelShort;
++        break;
++    }
++    if (flipMask & 1u) lx = (landMaxX - 1u) - lx;
++    if (flipMask & 2u) ly = (landMaxY - 1u) - ly;
++    uint32_t hx = (uint32_t)((uint64_t)lx * (outMaxX - 1u) / (landMaxX - 1u));
++    uint32_t hy = (uint32_t)((uint64_t)ly * (outMaxY - 1u) / (landMaxY - 1u));
++    if (hx >= outMaxX) hx = outMaxX - 1u;
++    if (hy >= outMaxY) hy = outMaxY - 1u;
++    if (outX) *outX = hx;
++    if (outY) *outY = hy;
++}
++
+ void publishFingers(const struct nvt_finger fingers[NVT_MAX_FINGERS], unsigned count,
+                     unsigned rotMode, unsigned flipMask,
+                     uint32_t *outFirstHx, uint32_t *outFirstHy) {
+     // OPD2513 NT36536 reports native portrait 10x sub-pixel coords: X in 0..23999, Y in 0..33919
+     // (verified from live.dts panel-coords=<0x5dc0 0x8480>, Android getevent -p, and stock ko).
+     // Note: FWINFO b[4..7] swaps to 33920x24000 due to tx_rx_num_exchange_support; always use panel-coords.
+-    const uint32_t rawMaxX = TB_PANEL_X_MAX;  // 24000
+-    const uint32_t rawMaxY = TB_PANEL_Y_MAX;  // 33920
+     if (count > 10u) count = 10u;
+ 
+     uint32_t firstHx = 0, firstHy = 0;
+     int tmpHx[10] = {}, tmpHy[10] = {}, tmpIds[10] = {};
+     for (unsigned i = 0; i < count; ++i) {
+-        uint32_t rx = fingers[i].x;
+-        uint32_t ry = fingers[i].y;
+-        if (rx >= rawMaxX) rx = rawMaxX - 1u;
+-        if (ry >= rawMaxY) ry = rawMaxY - 1u;
+-
+-        // Rotate native portrait sensor (24000x33920) into GOP landscape (3392x2400).
+-        // Default rotMode=1 (Android ROTATION_90 = 90 deg CCW, USB-C right, camera top):
+-        //   lx = ry (0..33919), ly = (rawMaxX - 1) - rx (0..23999).
+-        uint32_t lx, ly, landMaxX, landMaxY;
+-        switch (rotMode & 3u) {
+-        case 0u:  // Portrait 0 deg
+-            lx = rx; ly = ry;
+-            landMaxX = rawMaxX; landMaxY = rawMaxY;
+-            break;
+-        case 1u:  // Landscape 90 deg CCW (Android ROTATION_90 — default for OPD2513)
+-            lx = ry; ly = (rawMaxX - 1u) - rx;
+-            landMaxX = rawMaxY; landMaxY = rawMaxX;
+-            break;
+-        case 2u:  // Portrait 180 deg
+-            lx = (rawMaxX - 1u) - rx; ly = (rawMaxY - 1u) - ry;
+-            landMaxX = rawMaxX; landMaxY = rawMaxY;
+-            break;
+-        default:  // Landscape 270 deg (90 deg CW)
+-            lx = (rawMaxY - 1u) - ry; ly = rx;
+-            landMaxX = rawMaxY; landMaxY = rawMaxX;
+-            break;
+-        }
+-        if (flipMask & 1u) lx = (landMaxX - 1u) - lx;
+-        if (flipMask & 2u) ly = (landMaxY - 1u) - ly;
+-
+-        uint32_t hx = (uint32_t)((uint64_t)lx * (kNativeHidMaxX - 1u) / (landMaxX - 1u));
+-        uint32_t hy = (uint32_t)((uint64_t)ly * (kNativeHidMaxY - 1u) / (landMaxY - 1u));
+-        if (hx >= kNativeHidMaxX) hx = kNativeHidMaxX - 1u;
+-        if (hy >= kNativeHidMaxY) hy = kNativeHidMaxY - 1u;
++        uint32_t hx = 0, hy = 0;
++        rawToHid(fingers[i].x, fingers[i].y, rotMode, flipMask,
++                 kNativeHidMaxX, kNativeHidMaxY, &hx, &hy);
+         tmpHx[i]  = (int)hx;
+         tmpHy[i]  = (int)hy;
+         tmpIds[i] = (int)fingers[i].id;
+@@ -166,6 +190,140 @@
+     if (fn) fn(gTouchSinkCtx);
+ }
+ 
++// ---- NT36536 stylus (S18-PEN / icepen, Phase M4) ---------------------------------
++// The pen block after the 10 finger slots is 14 bytes:
++//   [0] format id (0x01 sample, 0xf0 pen id, 0xff no pen)
++//   [1,2] pen x along the 33920 panel axis, [3,4] pen y along the 24000 axis
++//   [5,6] tip pressure 0..16384, [7] tilt x, [8] tilt y (signed degrees, +-60)
++//   [9,10] hover distance, [11] buttons bit0/bit1, [12] battery, [13] additive checksum
++// The block's axes are swapped relative to the finger block (verified against
++// mzakamin-hub/UniXNU-iceland hakios_iceland_touch.c S18-PEN); rawToHid takes
++// (short, long), so the pen passes (bytes3..4, bytes1..2).
++struct PenConfig {
++    unsigned on = 0;
++    unsigned palm = 1;
++    unsigned flip = 0;
++    unsigned csum = 1;
++};
++
++struct PenState {
++    bool inRange = false;
++    bool tip = false;
++    bool csum = true;
++    uint32_t blocks = 0, samples = 0, idblocks = 0, unknown = 0;
++    uint32_t goodsum = 0, badsum = 0, rangeRejects = 0;
++    uint32_t tips = 0, releases = 0, palmDrops = 0, lines = 0;
++    uint32_t lastFlags = 0, lastX = 0, lastY = 0, lastPressure = 0;
++    int32_t lastTx = 0, lastTy = 0;
++    uint64_t lastUs = 0, tipAtUs = 0;
++};
++
++void publishPen(uint32_t flags, uint32_t x, uint32_t y, uint32_t pressure, int32_t tx, int32_t ty) {
++    uint32_t seq = __atomic_load_n(&native_pen_seq, __ATOMIC_RELAXED);
++    __atomic_store_n(&native_pen_seq, seq + 1u, __ATOMIC_RELEASE);
++    native_pen_flags = flags;
++    native_pen_x = x;
++    native_pen_y = y;
++    native_pen_pressure = pressure;
++    native_pen_tilt_x = tx;
++    native_pen_tilt_y = ty;
++    __atomic_store_n(&native_pen_seq, seq + 2u, __ATOMIC_RELEASE);
++    void (*fn)(void *) = __atomic_load_n(&gPenSinkFn, __ATOMIC_ACQUIRE);
++    if (fn) fn(gPenSinkCtx);
++}
++
++void penRelease(PenState &pen, bool logit) {
++    if (!pen.inRange) return;
++    pen.inRange = false;
++    pen.tip = false;
++    pen.releases++;
++    publishPen(0, pen.lastX, pen.lastY, 0, 0, 0);
++    if (logit && pen.lines < 40) {
++        pen.lines++;
++        iceland_power_log("iceland-touch: pen: out of range at %u, %u\n", pen.lastX, pen.lastY);
++    }
++}
++
++void penFrame(const uint8_t *raw, const PenConfig &cfg, PenState &pen,
++              unsigned rotMode, unsigned flipMask, uint64_t nowUs) {
++    if (!cfg.on) return;
++    const uint8_t *b = raw + NVT_PEN_OFF;
++    pen.blocks++;
++    if (b[0] == 0xffu) { penRelease(pen, true); return; }
++    if (b[0] == 0xf0u) { pen.idblocks++; return; }
++    if (b[0] != 0x01u) {
++        if (pen.unknown++ < 8u) {
++            iceland_power_log("iceland-touch: pen: block format %02x ignored\n", b[0]);
++        }
++        return;
++    }
++    if (pen.csum && cfg.csum) {
++        uint8_t sum = 0;
++        for (unsigned i = 0; i < NVT_PEN_LEN; ++i) sum = (uint8_t)(sum + b[i]);
++        if (sum != 0) {
++            if (pen.badsum++ < 8u) {
++                iceland_power_log("iceland-touch: pen: block checksum off by %02x\n", sum);
++            }
++            if (pen.goodsum == 0 && pen.badsum >= 16u) {
++                pen.csum = false;
++                iceland_power_log("iceland-touch: pen: %u blocks and none with a good checksum: checksum disabled\n",
++                                  pen.badsum);
++            } else {
++                return;
++            }
++        } else {
++            pen.goodsum++;
++        }
++    }
++    uint32_t px = ((uint32_t)b[1] << 8) | b[2];  /* long 33920 axis */
++    uint32_t py = ((uint32_t)b[3] << 8) | b[4];  /* short 24000 axis */
++    uint32_t pr = ((uint32_t)b[5] << 8) | b[6];
++    uint32_t dist = ((uint32_t)b[9] << 8) | b[10];
++    int32_t tx = (int8_t)b[7];
++    int32_t ty = (int8_t)b[8];
++    if (pr > kPenPressureMax) pr = kPenPressureMax;
++    if (pr == 0 && dist == 0) { penRelease(pen, true); return; }
++    if (px >= kRawPanelLong || py >= kRawPanelShort) {
++        pen.rangeRejects++;
++        return;
++    }
++    if (tx > kPenTiltMax) tx = kPenTiltMax;
++    if (tx < -kPenTiltMax) tx = -kPenTiltMax;
++    if (ty > kPenTiltMax) ty = kPenTiltMax;
++    if (ty < -kPenTiltMax) ty = -kPenTiltMax;
++    uint32_t hx = 0, hy = 0;
++    rawToHid(py, px, rotMode, flipMask, kPenHidMax, kPenHidMax, &hx, &hy);
++    if (cfg.flip & 1u) hx = (kPenHidMax - 1u) - hx;
++    if (cfg.flip & 2u) hy = (kPenHidMax - 1u) - hy;
++    uint32_t flags = 4u | (pr ? 1u : 0u) | ((b[11] & 1u) ? 2u : 0u) | ((b[11] & 2u) ? 8u : 0u);
++    pen.samples++;
++    if (pr && !pen.tip) pen.tips++;
++    if (pen.lines < 40 && (pen.samples <= 8u || (pr && !pen.tip))) {
++        pen.lines++;
++        iceland_power_log("iceland-touch: pen: %s hx=%u hy=%u pressure=%u tilt=%d,%d buttons=%u dist=%u battery=%u\n",
++                          pr ? (pen.tip ? "move" : "down") : "hover", hx, hy, pr, tx, ty,
++                          b[11] & 3u, dist, b[12]);
++    }
++    pen.inRange = true;
++    pen.tip = pr != 0;
++    pen.lastUs = nowUs;
++    if (pr) pen.tipAtUs = nowUs;
++    pen.lastFlags = flags;
++    pen.lastX = hx;
++    pen.lastY = hy;
++    pen.lastPressure = pr;
++    pen.lastTx = tx;
++    pen.lastTy = ty;
++    publishPen(flags, hx, hy, pr, tx, ty);
++}
++
++bool penPalmActive(const PenConfig &cfg, const PenState &pen, uint64_t nowUs) {
++    // Keep the 300 ms palm-rejection grace even after the pen leaves in-range
++    // (penRelease() clears inRange immediately on lift/out-of-range).
++    return cfg.on && cfg.palm &&
++           (pen.inRange || (pen.tipAtUs != 0 && (nowUs - pen.tipAtUs) < kPenPalmUs));
++}
++
+ void touchWorker(void *arg, wait_result_t) {
+     const unsigned stage = static_cast<unsigned>(reinterpret_cast<uintptr_t>(arg));
+     IOSleep(2000);
+@@ -318,6 +476,12 @@
+     (void)PE_parse_boot_argn("touch-flip", &flipMask, sizeof flipMask);
+     (void)PE_parse_boot_argn("icetouch_noise", &noiseFilterOn, sizeof noiseFilterOn);
+     (void)PE_parse_boot_argn("touch-move-ms", &moveMinMs, sizeof moveMinMs);
++    PenConfig penCfg;
++    penCfg.on = 1u;
++    (void)PE_parse_boot_argn("icepen", &penCfg.on, sizeof penCfg.on);
++    (void)PE_parse_boot_argn("icepen_palm", &penCfg.palm, sizeof penCfg.palm);
++    (void)PE_parse_boot_argn("icepen_flip", &penCfg.flip, sizeof penCfg.flip);
++    (void)PE_parse_boot_argn("icepen_csum", &penCfg.csum, sizeof penCfg.csum);
+     if (moveMinMs > 33u) moveMinMs = 33u;
+     const uint64_t moveMinUs = (moveMinMs > 0u) ? ((uint64_t)moveMinMs * 1000ULL - 500ULL) : 0ULL;
+     auto touchNowUs = []() -> uint64_t {
+@@ -383,6 +547,7 @@
+     struct iceland_tnoise tnoise;
+     iceland_tnoise_reset(&tnoise);
+     unsigned prevCount = 0;
++    PenState pen;
+     unsigned lastPubCnt = 0;
+     uint64_t lastPubUs = 0ULL;
+     uint8_t lastPubId[NVT_MAX_FINGERS] = {};
+@@ -392,6 +557,8 @@
+     __atomic_store_n(&gTouchWorkerReady, 1u, __ATOMIC_RELEASE);
+     for (;;) {
+         if (__atomic_load_n(&gTouchAsleep, __ATOMIC_ACQUIRE) != 0u) {
++            penRelease(pen, false);
++            pen.tipAtUs = 0;
+             if (prevCount > 0u) {
+                 publishFingers(fingers, 0u, rotMode, flipMask, nullptr, nullptr);
+                 prevCount = 0u;
+@@ -416,12 +583,24 @@
+             continue;
+         }
+         uint32_t irqLevel = rd32(s->tlmmIrq.va, 4u) & 1u;
++        // A stylus in range that stopped reporting is lifted so no stroke stays down.
++        if (pen.inRange && (touchNowUs() - pen.lastUs) > kPenStaleUs) {
++            iceland_power_log("iceland-touch: pen: no block for %u ms with pen in range: lifted\n",
++                              kPenStaleUs / 1000u);
++            penRelease(pen, true);
++        }
+         // Unconditionally poll NT36536 coordinate buffer: NT36536 INT (GPIO 158) is a short
+         // falling-edge pulse that level-sampling can miss. A 65-byte SPI read takes ~130 us.
+         unsigned cnt = 0;
+         int rrc = nvt_read_coords_nt36536(&s->chip, fingers, &cnt, raw);
+         if (rrc == 0) {
+             consecErrs = 0u;
++            const uint64_t sampleUs = touchNowUs();
++            if (penCfg.on) penFrame(raw, penCfg, pen, rotMode, flipMask, sampleUs);
++            if (penPalmActive(penCfg, pen, sampleUs)) {
++                if (cnt > 0u || prevCount > 0u) pen.palmDrops++;
++                cnt = 0u;
++            }
+             enum iceland_tnoise_action noiseAct = ICELAND_TNOISE_PASS;
+             if (noiseFilterOn != 0u) {
+                 struct iceland_tnoise_pt pts[NVT_MAX_FINGERS];
+diff --git a/package/touch/IcelandHidProbe.cpp b/package/touch/IcelandHidProbe.cpp
+--- a/package/touch/IcelandHidProbe.cpp
++++ b/package/touch/IcelandHidProbe.cpp
+@@ -22,6 +22,7 @@
+ extern "C" void native_hid_static_init(void) __asm__("__GLOBAL__sub_I_NativeHidInput.cpp");
+ extern "C" IOService *native_hid_input_allocate(void);
+ extern "C" IOService *native_hid_touch_allocate(void);
++extern "C" IOService *native_hid_pen_allocate(void);
+ extern "C" kern_return_t OSKextLoadKextWithIdentifier(const char *);
+ extern "C" void iceland_power_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+ 
+@@ -214,6 +215,25 @@
+         iceland_power_log("iceland-hid: NativeHidTouch(split) started=%u\n", tok ? 1u : 0u);
+     }
+ 
++    // Phase M4: NT36536 stylus IOHIDDevice (Digitizer/Pen, usage 0x0D/0x02),
++    // fed by native_pen_* from IcelandTouchProbe.cpp.  icepen=0 disables it.
++    unsigned penOn = 1u;
++    PE_parse_boot_argn("icepen", &penOn, sizeof penOn);
++    if (started && penOn != 0u) {
++        IOService *penDev = native_hid_pen_allocate();
++        bool pStarted = false;
++        if (penDev) {
++            pStarted = penDev->init() && penDev->attach(parent) && penDev->start(parent);
++            if (pStarted) {
++                penDev->registerService();
++            } else {
++                penDev->detach(parent);
++                OSSafeReleaseNULL(penDev);
++            }
++        }
++        iceland_power_log("iceland-hid: NativeHidPen(stylus) started=%u\n", pStarted ? 1u : 0u);
++    }
++
+     OSSafeReleaseNULL(resource);
+     native_hid_stage = 2;
+     thread_terminate(current_thread());

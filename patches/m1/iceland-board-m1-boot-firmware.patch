@@ -1,0 +1,67 @@
+diff --git a/board.toml b/board.toml
+index 80d6dab..83ad93b 100644
+--- a/board.toml
++++ b/board.toml
+@@ -65,15 +65,21 @@ include_dirs = ["soc:dts"]
+ config = "iceland"
+ dsc = "Platforms/OnePlus/icelandPkg/iceland.dsc"
+ fd = "Build/icelandPkg/{target}_CLANGPDB/FV/SILICIUM_UEFI.fd"
+-submodules = [
+-  "Common/Mu",
+-  "Common/Mu_OEM_Sample",
+-  "Silicium-ACPI",
+-  "Silicon/Silicium/OpensslPkg/Library/OpensslLib/openssl",
+-]
++# Phase M1: KMUIPRO round 32-36 bring-up fix. ASSERT text still reaches the console
++# log, but the breakpoint/dead-loop exits are removed so vendor TZ/SCM asserts under
++# "fastboot boot" cannot freeze the firmware. Applied to Mu_Basecore for the build
++# and reverted afterwards by the unixnu firmware step.
++patches = ["Resources/Patches/iceland-assert-no-halt.patch"]
++# Phase M1: uefi-iceland carries only .gitmodules text (no gitlink entries), so
++# `git submodule update` fails. Its Mu-Silicium dependencies are cloned at pinned
++# commits by setup-workspace.sh / apply-m1-fixes.sh instead.
++submodules = []
+ packages = [
+   "{uefi}",
+   "{uefi}/Platforms/OnePlus",
++  # Phase M1: the locally extracted Qualcomm DXE tree (QcomPkg.dsc.inc,
++  # QcomPkg/Extra.fdf.inc and the APRIORI IortDtDxe path resolve through it).
++  "{uefi}/Binaries/iceland",
+   "{tree}/package",
+   "{tree}/drivers/DarwinBoot",
+   "{edk2}",
+@@ -114,7 +120,13 @@ timeout = 1
+ loader = "firmware"
+ title = "UniXNU macOS (OPD2513)"
+ tools = true
+-panic_screen = true
++# Phase M1: the upstream entry-probe/panic-screen caves assume empty padding after
++# the kernel entry branch. The iceland macOS build places the low exception vectors
++# right after __start (LowResetVectorEnd), so the caves are occupied code. Panic
++# visibility instead comes from iceland-early-panic-diag.patch (opd2513_ufs_early_panic
++# rawdump log, the device-verified iceland path). Re-enable only after reserving entry
++# padding in the kernel link layout.
++panic_screen = false
+ text_fixups = [
+   "dyld_shared_cache_arm64e.03,5de1134,08060037,1f2003d5",
+   "dyld_shared_cache_arm64e.03,5b6ce84,8a782036,2a062036",
+@@ -166,3 +178,19 @@ unixnu = "../UniXNU"
+ 
+ [package.defconfig]
+ "macos-27.3-26C5035r" = "iceland_macos_defconfig"
++
++# Phase M1: OPD2513 boot transport (porting.toml packaging area: bootimg v4,
++# page_size 4096, fastboot max-download-size 768 MiB, embedded ICELANDESP FAT32).
++# The appended device tree is the stock 16GB FDT extracted from this unit
++# (scripts/extract-opd2513-uefi-inputs.sh installs it as the uefi-iceland FdtBlob);
++# its path is machine-local, so it is supplied via unixnu.local.toml `dtb` or
++# --dtb, not committed here. XNU consumes the separately generated ADT.
++[bootimg.image]
++header_version = 4
++embed_ramdisk_in_kernel = true
++ramdisk_compression = "uefi-chunks"
++# 205 MiB: the 200 MiB ICELANDESP FAT plus UNXNFAT1 chunk headers (bring-up limit).
++ramdisk_max_bytes = 214958080
++# 256 MiB: FD + BootShim + encoded payload + FDT stays far below the 768 MiB
++# fastboot download limit (bring-up limit).
++max_image_bytes = 268435456

@@ -1,0 +1,271 @@
+diff --git a/package/adreno840/IcelandGpuPower.cpp b/package/adreno840/IcelandGpuPower.cpp
+index cba0d13..2445d30 100644
+--- a/package/adreno840/IcelandGpuPower.cpp
++++ b/package/adreno840/IcelandGpuPower.cpp
+@@ -75,6 +75,7 @@ volatile uint64_t native_adreno_fence_phys = 0;
+ #include "NativeAdrenoUserClient.h"
+ #include "NativeAdrenoMemory.h"
+ 
++extern "C" void native_adreno_set_restart(NativeAdrenoRestart, void *);
+ extern "C" IOReturn native_adreno_publish(NativeAdrenoVm *, NativeAdrenoSubmit *, NativeAdrenoRing *, const NativeAdrenoRingClock *,
+     const NativeAdrenoTimer *, const NativeAdrenoAbiDeviceInfo *, uint32_t, uint32_t);
+ extern "C" IOService *native_adreno_published_service();
+@@ -883,6 +884,16 @@ static uint64_t gpuDcvsBusyTicks() {
+ }
+ static volatile uint64_t gDcvsBootEndTicks = 0;
+ static volatile uint64_t gGpuInputBoostUntil = 0;
++// M2: fence-deadline boost (plan_macos.md). NativeAdrenoSubmit::wait notifies each waiter's (fence, remaining_us) into
++// one of these per-waiter slots and cancels it when the wait returns; the DCVS tick boosts only while an active slot is
++// inside [deadline-3ms, deadline+50ms] AND the submit queue still has outstanding work (no ghost boost on an idle GPU).
++struct GpuFenceWaitSlot {
++    uint64_t at, until;
++    uint32_t fence;
++    volatile uint32_t state;   // 0 free, 1 claiming, 2 active
++};
++static GpuFenceWaitSlot gGpuFenceWaitSlots[16];
++static volatile uint32_t gGpuFenceBoostEnabled = 1, gGpuFenceBoostCount = 0, gGpuFenceBoostHeld = 0;
+ static volatile uint32_t gGpuSleepLocked = 0;
+ static volatile uint32_t gGpuSleepParked = 0;
+ static volatile uint32_t gGpuDcvsReady = 0;
+@@ -975,6 +986,7 @@ static void gpuDcvsThread(void *, wait_result_t) {
+     uint64_t lastSubmitT = 0;
+     bool isIdleFloor = false;
+     bool bootBwDone = false;
++    bool fenceBoostWindow = false;
+     __atomic_store_n(&gGpuDcvsReady, 1u, __ATOMIC_RELEASE);
+     for (;;) {
+         if (__atomic_load_n(&gGpuSleepLocked, __ATOMIC_ACQUIRE) != 0u) {
+@@ -1109,6 +1121,37 @@ static void gpuDcvsThread(void *, wait_result_t) {
+         const bool inputActive = (t < __atomic_load_n(&gGpuInputBoostUntil, __ATOMIC_ACQUIRE));
+         const bool uiActive = inputActive || uiBurstActive;
+         uint32_t floor = minLevel;
++        // M2 fence-deadline boost: a fence still pending 3 ms before its waiter's deadline doubles the clock for 50 ms;
++        // the thermal/LPM ceiling (`top`) still wins because the floor is clamped to `top` below. A waiter cancels its
++        // slot when wait() returns, and an idle submit queue is never boosted (no ghost boost after completion).
++        if (__atomic_load_n(&gGpuFenceBoostEnabled, __ATOMIC_RELAXED) != 0u) {
++            bool hot = false;
++            for (unsigned i = 0; i < 16u; ++i) {
++                if (__atomic_load_n(&gGpuFenceWaitSlots[i].state, __ATOMIC_ACQUIRE) != 2u) continue;
++                const uint64_t at = gGpuFenceWaitSlots[i].at, until = gGpuFenceWaitSlots[i].until;
++                if (t >= at && t < until) { hot = true; break; }
++            }
++            if (hot && (gSubmit.outstanding() == 0)) hot = false;
++            if (hot) {
++                const uint32_t doubled = gpuDcvsLevelFor(uint64_t(ihf_gpu_levels[cur].khz) * 2000ull, top);
++                const uint32_t boostLvl = doubled > cur ? doubled : top;
++                if (boostLvl > floor) floor = boostLvl;
++                const uint32_t held = __atomic_add_fetch(&gGpuFenceBoostHeld, 1u, __ATOMIC_RELAXED);
++                if (!fenceBoostWindow) {
++                    fenceBoostWindow = true;
++                    const uint32_t c = __atomic_fetch_add(&gGpuFenceBoostCount, 1u, __ATOMIC_RELAXED);
++                    if (c < 32u) {
++                        IOLog("[iceland-gpu] fence-deadline boost #%u: %u MHz -> floor L%u(%u MHz), cap L%u(%u MHz) held=%u\n",
++                              c + 1u, ihf_gpu_levels[cur].khz / 1000u, floor, ihf_gpu_levels[floor].khz / 1000u,
++                              top, ihf_gpu_levels[top].khz / 1000u, held);
++                    }
++                }
++            } else {
++                fenceBoostWindow = false;
++            }
++        } else {
++            fenceBoostWindow = false;
++        }
+         const uint32_t activeUiLvl = lpmOn ? uiFloorLvl : uiDragFloorLvl;
+         if (uiActive && activeUiLvl > floor) floor = activeUiLvl;
+         else if (t < wakeUntil && standbyLvl > floor) floor = standbyLvl;
+@@ -1283,6 +1326,8 @@ static void icelandCoherenceProbe(NativeAdrenoVm *vm) {
+           uint32_t(native_adreno_io_coherent), uint32_t(native_adreno_owned_coherent));
+ }
+ 
++static IOReturn icelandGpuRestart(void *, NativeAdrenoRing *, uint32_t completed);
++
+ void run10(unsigned mode) {
+     Mode10 &m = gM10;
+     native_adreno_vm_now_us = vmClockNow;
+@@ -1392,6 +1437,9 @@ void run10(unsigned mode) {
+     m.publish = native_adreno_publish(vm, &gSubmit, &gRing, &gClock, &gTimer, &gDeviceInfo, m.input_bits, m.output_bits);
+     IOService *service = m.publish ? nullptr : native_adreno_published_service();
+     if (!service) return;
++    // M2: register the board's GPU restart hook so NativeAdrenoPublish's hangcheck recovers a hung ring instead of only
++    // counting the hang; NativeAdrenoSubmit::recover releases the hung job and replays the later jobs (single-job skip).
++    native_adreno_set_restart(icelandGpuRestart, nullptr);
+     m.step = 8;
+ 
+     m.rounds[0] = clientRound(service);
+@@ -1588,12 +1636,164 @@ void gpuThread(void *argument, wait_result_t) {
+     }
+     panic("iceland-gpu stage %u complete (run s=%u rounds=%d/%d)", mode, gM10.step, gM10.rounds[0], gM10.rounds[1]);
+ }
++// M2: warm GPU restart called by NativeAdrenoPublish's hangcheck -> NativeAdrenoSubmit::recover. Follows the reference
++// mzakamin-hub sequence (CP_SQE 3, GBIF halt/drain, RBBM_SW_RESET_CMD held >=100 us, hw_init registers again, ring reset
++// via NativeAdrenoRing::restart(completed), CP_ME_INIT unfenced + idle, CP_SET_SECURE_MODE 0, HWCG again, IRQ re-armed).
++// The GMU keeps running (no CX power cycle); the SMMU is not reset so every client's address space survives, and
++// NativeAdrenoSubmit::recover releases only the hung job and replays the rest with their original fence numbers.
++static uint32_t gGpuRestartCount, gGpuRestartFailures, gGpuRestartLastStatus;
++static IOReturn icelandGpuRestart(void *, NativeAdrenoRing *ring, uint32_t completed) {
++    if (!ring || !gM8.ran) return kIOReturnNotReady;
++    enum : uint32_t { kRbbmSwResetCmd = 0x00043u, kGbifHaltAck = 0x03c46u };
++    const uint32_t n = ++gGpuRestartCount;
++    uint32_t pwr = 0;
++    IOReturn st = kIOReturnSuccess;
++    if (grd(nullptr, IGM_WIN_GMU, IGM_GMU(IGM_PWR_CLK_STATUS), &pwr) || (pwr & 3u)) {
++        gGpuRestartLastStatus = pwr ? (pwr | 0x80000000u) : 0x80000000u;
++        ++gGpuRestartFailures;
++        IOLog("iceland-gpu: hang restart #%u REFUSED: GX/GMU not on (pwr=0x%x)\n", n, pwr);
++        return kIOReturnNotReady;
++    }
++    // Keep the completion line quiet while the core is being reset.
++    gpuWr(A840_RBBM_INT_0_MASK, 0u);
++    gpuWr(A840_RBBM_INT_CLEAR_CMD, 0xffffffffu);
++    // Halt the SQE and drain the GBIF (GX-side halt, then client/arbiter halt), as a8xx_recover does.
++    gpuWr(A840_CP_SQE_CNTL, 3u);
++    gpuWr(A840_RBBM_GBIF_HALT, 1u);
++    for (unsigned i = 0; i < 100000u; ++i) { if (gpuRd(A840_RBBM_GBIF_HALT_ACK) & 1u) break; IODelay(1); }
++    gpuWr(A840_GBIF_HALT, 1u);
++    for (unsigned i = 0; i < 100000u; ++i) { if (gpuRd(kGbifHaltAck) & 1u) break; IODelay(1); }
++    gpuWr(A840_GBIF_HALT, 2u);
++    for (unsigned i = 0; i < 100000u; ++i) { if (gpuRd(kGbifHaltAck) & 2u) break; IODelay(1); }
++    gpuWr(A840_GBIF_HALT, 0u);
++    // Soft reset of the 3D core (GX stays powered; GMU untouched).
++    gpuWr(kRbbmSwResetCmd, 1u);
++    (void)gpuRd(kRbbmSwResetCmd);
++    IODelay(110);
++    gpuWr(kRbbmSwResetCmd, 0u);
++    (void)gpuRd(kRbbmSwResetCmd);
++    IODelay(1);
++    // hw_init registers again (A8XX non-context + CP protect + interrupt masks + UBWC tables).
++    mode7();
++    const Mode8 &p = gM8;
++    gpuWr64(A840_CP_SQE_INSTR_BASE, p.buf[0].iova);
++    gpuWr64(A840_CP_AQE_INSTR_BASE_0, p.buf[11].iova);
++    gpuWr64(A840_CP_RB_RPTR_ADDR_BV, p.buf[2].iova + 8);
++    gpuWr(A840_CP_SQE_CNTL, 1u);
++    // The ring is made new with the completed prefix (NativeAdrenoRing::restart), then CP init runs unfenced so the
++    // replayed jobs below keep their own fence numbers.
++    st = ring->restart(completed);
++    if (!st) {
++        NativeAdrenoCpInit cpInit;
++        const NativeAdrenoCpInitConfig config{p.buf[0].iova, p.buf[3].iova, 1};
++        uint32_t initFence = 0;
++        st = cpInit.run(&gRingIo, ring, &config, &initFence, false);
++        if (!st && ring->idle(&gClock, 200000) != kIOReturnSuccess) st = kIOReturnTimeout;
++    }
++    if (!st) {
++        uint32_t secure[2] = {};
++        if (AdrenoPM4Type7(kPm4SetSecureMode, 1, &secure[0]) != AdrenoPM4Success) {
++            st = kIOReturnError;
++        } else {
++            st = ring->submitUnfenced(secure, 2);
++            if (!st && ring->idle(&gClock, 200000) != kIOReturnSuccess) st = kIOReturnTimeout;
++        }
++    }
++    if (!st) {
++        pipeWr(A840_PIPE_BR, A840_RB_GC_GMEM_PROTECT, A840_GMEM_PROTECT);
++        aperture(A840_PIPE_NONE);
++        // Hardware clock gating again (a8xx_set_hwcg(true)), same order as bring-up.
++        gwr(nullptr, IGM_WIN_GMU, IGM_GMU(0x23b09u), 0u);
++        gwr(nullptr, IGM_WIN_GMU, IGM_GMU(0x23b0au), 0x110111u);
++        gwr(nullptr, IGM_WIN_GMU, IGM_GMU(0x23b0bu), 0x55555u);
++        gpuWr(0x0009au, 1u);
++        gpuWr(0x0009bu, 1u);
++        gpuWr(0x0009cu, 1u);
++        for (unsigned p2s = 0, i = 0; i < 1000u; ++i) {
++            p2s = gpuRd(0x0009fu);
++            if (p2s & 1u) { gpuWr(0x0009au, 0u); break; }
++            IODelay(1);
++        }
++    }
++    // Clear the reset/fault status and re-arm the completion interrupt line.
++    gpuWr(A840_RBBM_INT_CLEAR_CMD, 0xffffffffu);
++    uint32_t programmed = 0;
++    (void)gIrq.programMask(&programmed);
++    gIrqFatalStatus = 0;
++    gIrqFatalCp = 0;
++    gIrqFatalProt = 0;
++    gGpuRestartLastStatus = uint32_t(st);
++    if (st) {
++        ++gGpuRestartFailures;
++        IOLog("iceland-gpu: hang restart #%u FAILED st=0x%x (ring fence %u; %u failed / %u total)\n",
++              n, uint32_t(st), completed, gGpuRestartFailures, n);
++    } else {
++        IOLog("iceland-gpu: hang restart #%u ok: warm reset + CP init, ring at fence %u, %u total\n", n, completed, n);
++    }
++    return st;
++}
++
++extern "C" void iceland_gpu_fence_deadline_notify(uint32_t fence, uint64_t remaining_us) {
++    if (__atomic_load_n(&gGpuFenceBoostEnabled, __ATOMIC_RELAXED) == 0u || remaining_us == 0) return;
++    if (__atomic_load_n(&gGpuSleepLocked, __ATOMIC_ACQUIRE) != 0u) return;
++    if (remaining_us > 1000000ull) remaining_us = 1000000ull;
++    uint64_t remTicks = 0, leadTicks = 0, boostTicks = 0;
++    nanoseconds_to_absolutetime(remaining_us * 1000ull, &remTicks);
++    nanoseconds_to_absolutetime(3ull * NSEC_PER_MSEC, &leadTicks);
++    nanoseconds_to_absolutetime(50ull * NSEC_PER_MSEC, &boostTicks);
++    const uint64_t now = mach_absolute_time();
++    const uint64_t deadline = now + remTicks;
++    const uint64_t at = (deadline > leadTicks) ? deadline - leadTicks : now;
++    const uint64_t until = deadline + boostTicks;
++    for (unsigned i = 0; i < 16u; ++i) {
++        uint32_t expect = 0;
++        if (!__atomic_compare_exchange_n(&gGpuFenceWaitSlots[i].state, &expect, 1u, false,
++                                         __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) continue;
++        gGpuFenceWaitSlots[i].fence = fence;
++        gGpuFenceWaitSlots[i].at = at;
++        gGpuFenceWaitSlots[i].until = until;
++        __atomic_store_n(&gGpuFenceWaitSlots[i].state, 2u, __ATOMIC_RELEASE);
++        if (now >= at) thread_wakeup(event_t(&gDcvsWait));
++        return;
++    }
++    /* All slots busy (16 concurrent timed waits): the boost is skipped rather than corrupting another waiter's slot. */
++}
++
++extern "C" void iceland_gpu_fence_deadline_cancel(uint32_t fence) {
++    for (unsigned i = 0; i < 16u; ++i) {
++        if (__atomic_load_n(&gGpuFenceWaitSlots[i].state, __ATOMIC_ACQUIRE) != 2u) continue;
++        if (gGpuFenceWaitSlots[i].fence != fence) continue;
++        uint32_t expect = 2u;
++        /* 2 -> 1 -> 0: claim the slot while clearing its fields so a concurrent notify() cannot reuse and then
++         * have its fresh values overwritten by this release. */
++        if (__atomic_compare_exchange_n(&gGpuFenceWaitSlots[i].state, &expect, 1u, false,
++                                        __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
++            gGpuFenceWaitSlots[i].fence = 0;
++            gGpuFenceWaitSlots[i].at = 0;
++            gGpuFenceWaitSlots[i].until = 0;
++            __atomic_store_n(&gGpuFenceWaitSlots[i].state, 0u, __ATOMIC_RELEASE);
++            return;
++        }
++    }
++}
++
+ }  // namespace
+ 
+ extern "C" void iceland_gpu_sleep(bool entering) {
+     if (!__atomic_load_n(&gGpuDcvsReady, __ATOMIC_ACQUIRE)) return;
+     if (entering) {
+         __atomic_store_n(&gGpuInputBoostUntil, 0ULL, __ATOMIC_RELEASE);
++        for (unsigned i = 0; i < 16u; ++i) {
++            uint32_t expect = 2u;
++            /* 2 -> 1 -> 0: clear while claimed so a concurrent notify() cannot lose its new slot contents. */
++            if (__atomic_compare_exchange_n(&gGpuFenceWaitSlots[i].state, &expect, 1u, false,
++                                            __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
++                gGpuFenceWaitSlots[i].fence = 0;
++                gGpuFenceWaitSlots[i].at = 0;
++                gGpuFenceWaitSlots[i].until = 0;
++                __atomic_store_n(&gGpuFenceWaitSlots[i].state, 0u, __ATOMIC_RELEASE);
++            }
++        }
+         __atomic_store_n(&gGpuSleepParked, 0u, __ATOMIC_RELEASE);
+         __atomic_store_n(&gGpuSleepLocked, 1u, __ATOMIC_RELEASE);
+         __atomic_store_n(&gDcvsIdleSleep, 0u, __ATOMIC_RELEASE);
+@@ -1652,6 +1852,11 @@ extern "C" void iceland_adreno840_probe(void) {
+     const bool hasMetal = PE_parse_boot_argn("gpu-metal", &metal, sizeof metal) && metal == 1;
+     if (!hasMode && hasMetal) mode = 11;
+     if (mode < 1 || mode > 11) return;
++    {
++        unsigned fboost = 1;
++        (void)PE_parse_boot_argn("iceland-gpu-fboost", &fboost, sizeof fboost);
++        __atomic_store_n(&gGpuFenceBoostEnabled, fboost ? 1u : 0u, __ATOMIC_RELEASE);
++    }
+     IOLog("iceland-gpu: starting Adreno 840 bring-up (mode=%u, gpu-metal=%u)\n", mode, hasMetal ? 1u : 0u);
+     thread_t thread = nullptr;
+     if (kernel_thread_start(gpuThread, reinterpret_cast<void *>(static_cast<uintptr_t>(mode)), &thread) == KERN_SUCCESS)

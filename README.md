@@ -12,9 +12,11 @@
 
 | 组件 | 仓库 | 说明 |
 | --- | --- | --- |
-| 主构建系统 | [`zhangxucheng018/UniXNU`](https://github.com/zhangxucheng018/UniXNU) | UniXNU 构建驱动与 `macos-27.3-26C5035r` OS Profile |
+| 主构建系统 | [`UniXNU/UniXNU`](https://github.com/UniXNU/UniXNU) | **Phase M0 上游主线** `6a8a3639b16b`（[`repos-upstream.env`](repos-upstream.env)），含去 DEVELOPMENT/UBSan、>8GiB 压缩器、smbfs 等；`UniXNU-iceland` 设备树与 14 个补丁保持 `ed9dc17c` |
 | 设备仓（16GB+512GB） | [`zhangxucheng018/UniXNU-iceland`](https://github.com/zhangxucheng018/UniXNU-iceland) | OPD2513 16GB+512GB 设备树、14 个 XNU 补丁与板级驱动 |
-| 共享高通外设驱动 | [`zhangxucheng018/UniXNU-sheng`](https://github.com/zhangxucheng018/UniXNU-sheng) | 触控/音频/蓝牙/Wi-Fi (`Ath12kWifi`) 共享源码 |
+| 共享高通外设驱动 | [`UniXNU/UniXNU-sheng`](https://github.com/UniXNU/UniXNU-sheng) | 触控/音频/蓝牙/Wi-Fi 共享源码与 `build-ath12k-wifi.py`（M0 锁定 `7ef6081`） |
+| Wi-Fi 驱动 | [`UniXNU/Ath12kWifi`](https://github.com/UniXNU/Ath12kWifi) | M0 锁定 `aa9a1b024ffb`（WCN7860 AWDL/AirDrop、70× 扫描、MHI M3 休眠，128 arm64e 对象） |
+| GPU 用户态 | [`UniXNU/NativeMetal`](https://github.com/UniXNU/NativeMetal) | M0 对齐 `7b8620cbd28a`（并行 shader 编译、RW buffer 一致性、A2D 旋转） |
 | SM8850P SoC 公共仓 | [`KMUIPRO/UniXNU-sm8850-common`](https://github.com/KMUIPRO/UniXNU-sm8850-common) | 社区重建 SM8850P Feed（含 `sm8850.dtsi` 与 2 个 SoC 补丁） |
 | UEFI 固件仓 | [`KMUIPRO/uefi-iceland`](https://github.com/KMUIPRO/uefi-iceland) | 社区重建 Mu-Silicium `icelandPkg`（16GB 需按 [`docs/uefi-16gb-notes.md`](docs/uefi-16gb-notes.md) 调整） |
 
@@ -42,6 +44,16 @@
 1. **Xcode 26.3 Clang 选项兼容**：`UniXNU/scripts/build-arm-driver.py` 使用了 Xcode 26.6+ 的 `-Wno-unnecessary-virtual-specifier`，脚本已自动注入 `CCC_OVERRIDE_OPTIONS="# +-Wno-unknown-warning-option"`。
 2. **`GopFramebuffer` 缺 `NativeLatchSchedule.h`**：`zhangxucheng018/UniXNU` 锁定的 `GopFramebuffer` 旧提交缺该头文件，脚本自动将其切至上游 `UniXNU/GopFramebuffer` 的 `53f49cd`。
 3. **`Ath12kWifi` 国内加速与 FreeBSD 锁版本**：`scripts/build-ath12k-tuna.sh` 通过 Git `insteadOf` 自动将 `git.kernel.org` 重定向到清华 TUNA `linux-stable.git` 镜像，并将 `deps/freebsd` 锁定至 `95719d8a895bf8170851e9844d9b4092b1d2b6fe`。
+
+## Phase M0：上游升级、质量止血与静态门禁
+
+详见 [`docs/phase-m0-notes.md`](docs/phase-m0-notes.md)：
+
+- **上游锁定**：[`repos-upstream.env`](repos-upstream.env) 锁定 `UniXNU@6a8a3639`、`Ath12kWifi@aa9a1b02`、`NativeMetal@7b8620cb`、`UniXNU-sheng@7ef6081`；`setup-workspace.sh` 强制检出。
+- **补丁 0 冲突**：SoC 层仅保留 `platform-power.patch`；设备层移除与上游重复的 `iceland-wifi-association-event.patch`，rebase `iceland-4k-39bit-va.patch`、`iceland-arm64e-ptmf-workloop.patch`；四层共 **185/185** 补丁通过。
+- **质量修复**：已合入 `GuangYiDing/UniXNU#1`（4K `shared_region_pager_peek` fault 传播）与 `GuangYiDing/RamBlock#1`（UFS/Internal `Protocol Characteristics`）；附带 Ath12kWifi 新 ABI、arm64e 目标、Adreno C `-mkernel` PAC、上游弱导入钩子兼容修复；全部由 `scripts/apply-m0-fixes.sh` 幂等应用。
+- **预检门禁**：`scripts/check-pac.py`、`scripts/check-undef.py`、`scripts/check-publishable.sh` 已接入 `scripts/build-opensource.sh`，Gate 1 纯开源全量编译已通过（退出码 0，0 补丁冲突、0 未解析核心符号，产出 native-only 内核）。
+- **固件输入提示**：当前工作区 `inputs/gpu-fw/` 与 `inputs/touch-fw/` 为 256B/4096B 占位文件；`build-opensource.sh` 的 pure open-source 门禁模式会在 GPU 固件缺失/不匹配时生成零长度 fallback 并告警（严格 `unixnu build kernel` 仍强制 SHA-256 校验），因此其产物**不可用于真机启动**。进入 Phase M1 前需从本机 OPD2513 补齐真实固件并通过 `check-inputs.sh`。
 
 ---
 
@@ -80,3 +92,36 @@ brew install python llvm lld cmake ninja dtc mtools
 ## 风险提示
 
 本项目涉及解锁 Bootloader、修改 UFS GPT 分区表以及刷写实验性 UEFI/XNU 引导镜像，存在清空全机数据甚至变砖（高通 `900E`/`9008`）的风险。操作前务必完整备份原厂分区（尤其是 `boot_a`/`boot_b`、`vendor_boot` 与 GPT），并优先使用 `fastboot boot` 临时内存启动测试。
+
+
+## Phase M2：GPU 用户态、Hang 恢复与外接 DP
+
+详见 [`docs/phase-m2-notes.md`](docs/phase-m2-notes.md) 与 [`docs/phase-m2-gate3-runbook.md`](docs/phase-m2-gate3-runbook.md)：
+
+- **GPU 用户态构建**：新增 [`repos-m2.env`](repos-m2.env) 锁定 `mzakamin-hub/iceland-gpu-userland@eec4c5de`，[`scripts/build-gpu-userland.sh`](scripts/build-gpu-userland.sh) 支持 `--route native`（UniXNU/NativeMetal 主路线）与 `--route turnip`（Mesa/metal2vulkan/AdrenoMetal，4 KiB 页签名，可选 `--addon` 打包）；`patches/m2/gpu-userland/` 含 rebase 到 AdrenoMetal `a28c12e` 的 `agx-mac-profile=1`/`agx-mac-fetch=0` 补丁。当前宿主缺 rustup 1.98.0 与 Mesa 编译器静态库，bundle 待项目机产出。
+- **GPU 恢复/调度**：`scripts/apply-m2-fixes.sh` 幂等应用内核补丁：`IcelandGpuPower.cpp` 注册 `icelandGpuRestart()` 到 `NativeAdrenoPublish` hangcheck（warm reset + CP re-init，仅跳过挂死任务并重放后续任务），`NativeAdrenoSubmit::wait` 接入 fence-deadline boost（`iceland-gpu-fboost=1`）。
+- **外接 DP**：补齐 HBR3（`icedp_hbr3=1`）、>2560 宽模式（`icedpo_4k=1`，LM/DMA 对 + MERGE_3D + wide bus）与非供电扩展坞 VBUS（`icebatt_otgfast=1`）；DP 48 kHz LPCM 音频（DPA1/2/3）基线已具备。
+- **验证**：`./scripts/build-opensource.sh` 退出码 0（M2 改动参与编译/链接），`check-pac.py` / `check-undef.py` / `check-publishable.sh --all`（89 files）全绿；Gate 3 真机验收待 GPU 用户态 bundle 与真实固件 boot.img。
+
+---
+
+## Phase M3：Wi-Fi 7 / AirDrop、Apple Account 与系统安全认证
+
+详见 [`docs/phase-m3-notes.md`](docs/phase-m3-notes.md) 与 [`docs/phase-m3-gate4-runbook.md`](docs/phase-m3-gate4-runbook.md)：
+
+- **无线增强**：[`repos-m3.env`](repos-m3.env) 锁定 Apple Account/AirDrop/AKS 参考来源；[`scripts/apply-m3-fixes.sh`](scripts/apply-m3-fixes.sh) 幂等应用 [`patches/m3/`](patches/m3) 7 份补丁：`ShengEthernet.cpp` 升级为 pinned sheng 的 awdl0 实现（`IO80211P2PInterface`/`AirLink`/`IFEF_AWDL`/IOUC 事件环），`build_wifi.py` 编译 pinned sheng 的 `WifiAwdl.cpp`，`IcelandWifiNet.cpp` 接入 AWDL 电源同步、128 帧 RX 批处理与 RX/TX 硬件校验和卸载，`IcelandWifiRuntime.cpp` 启动 `awdl0` 并新增 `icewifi_recover` 板级 stall 恢复（radio power-cycle）。Ath12kWifi `aa9a1b0` 已含 70× 快速扫描与 HE/EHT/block-ack/TWT 路径。
+- **Apple Account 与身份**：`board.toml` 保留 `vmm-present=1` 并新增 22 个进程（249 字节）的 `vmm-hide=...` boot-arg；`[adt.root.string]` 保留非个人占位符，[`scripts/board-identity.sh`](scripts/board-identity.sh) 首次构建生成 0600 `local/identity`（随机序列号/MLB/6 字节 ROM），构建期注入 serial/MLB 并退出自动恢复（ROM 仅留存待后续 CHRP NVRAM bank）；`check-publishable.sh`（新增 `local/` 前缀封禁）与 `check-m3-config.py` 防止真实身份入库。
+- **改密修复**：[`patches/m3/unixnu-firstinit-securetoken.patch`](patches/m3/unixnu-firstinit-securetoken.patch) 让 Data seed 的初始管理员直接带 `;DisabledTags;SecureToken`，并安装每次开机幂等扫描的 LaunchDaemon 对所有本地管理员执行 `dscl . -append`（解决 `AKS 0xe00002c7`，覆盖后续新建账号且失败下次开机自愈）；`MinimalAppleSEP`（`sep=3`）已评估但不默认启用。
+- **验证**：`scripts/checks/check-m3-config.py` 源码阶段与 `--require-ath12k-out` 后置门禁均 PASS；`./scripts/apply-m3-fixes.sh` 幂等；`./scripts/build-opensource.sh` 全量纯开源编译与 PAC/undef/publishable 门禁通过；`test_seed_account.py` 6/6 通过（详见 `docs/phase-m3-notes.md` §6/§8）。Gate 4 真机验收按 runbook 执行。
+
+---
+
+## Phase M4：相机、视频硬解、手写笔与 UFS 4.1 高阶特性
+
+详见 [`docs/phase-m4-notes.md`](docs/phase-m4-notes.md) 与 [`docs/phase-m4-gate5-runbook.md`](docs/phase-m4-gate5-runbook.md)：
+
+- **相机端到端**：[`scripts/build-camera-userland.sh`](scripts/build-camera-userland.sh) 从 pinned `iceland-gpu-userland@eec4c5de` 构建并 ad-hoc 签名的 `IcelandCameraHost.app`（内置 `org.iceland.camera.extension` CoreMediaIO 系统扩展）与 `iceland-camera-probe`，可打成 NGPUADD2；`board.toml` `firmware_tools` 通过 `scripts/stage-camera-userland.py` 自动并入主 boot add-on 的 `/private/var/ngpu/firmware/bin/` 并把 3 个 CDHash 加入 owner trust，`--merge-runtime` 支持手工合并已有 runtime addon/trust；内核 `IcelandCamera.cpp` 服务（`icecam=5`，选择子 0..4）与 `IcelandCameraStream.h` 的 `icecam_pllreset`/`icecam_band` 防闪烁曝光修复已接线。
+- **视频硬解**：`icevideo=1` 下 `KaanapaliIrisVpu.c` + QcomIris `VtHost`/`VtParavirt` 已编译；`VtHost` 的多路会话预算（`Soft/HardDeviceSessions`、`sessionLimits`）与 `SurfaceRelease`/`giveSurfacesBack` 防泄漏纳入门禁；`board.toml [payload.runtime].firmware_tools` 通过 `scripts/stage-video-firmware.py` 将本机 `inputs/video-fw/vpu40_2v.mbn`（闭源，不入库）落到 `/private/var/ngpu/firmware/`，`check-inputs.sh` 新增固件校验。
+- **主动手写笔**：`IcelandNvtProtocol` 读取 80 字节报告并解析 NT36536 笔块（压感/倾斜/双键/悬停，`icepen=1`，`icepen_palm=1` 300 ms 防误触）；`ShengHidInput/NativeHidInput.cpp` 新增 Digitizer/Pen (0x0D/0x02) 9 字节 HID 设备（`Iceland Stylus`）。
+- **UFS 4.1 高阶**：新增 XNU 补丁 `patches/m4/iceland-ufs-advanced.patch` 实现 `native-ufs-wb=1` WriteBooster 查询/SET FLAG、`iceufs_trim=1` SCSI UNMAP（`IcelandUfsWindow::doUnmap` 转发并发布 `IOStorageFeatures/Unmap`）、`iceufs_reset=1` 分级恢复（UTRLCLR/TUR → HCE+DME_LINKSTARTUP）、`iceufs_q31=1` 31-tag 批量队列（唯一 Task Tag 0..30、868 扇区分波、4 MiB 32-bit DMA arena + D-cache 清洗，失败回退 128 KiB 顺序路径）。
+- **验证**：`./scripts/apply-m4-fixes.sh` 幂等，`check-m4-config.py` PASS（102 项，系统 `/usr/bin/python3` 兼容），`./scripts/build-opensource.sh` 退出码 0（内核 sha256 `e8ebb241...`，PAC/undef 全绿），`./scripts/build-camera-userland.sh --addon/--merge-runtime` 产出签名应用与合并后的 addon/owner trust，`check-publishable.sh --all` 通过。Gate 5 真机验收按 runbook 执行。

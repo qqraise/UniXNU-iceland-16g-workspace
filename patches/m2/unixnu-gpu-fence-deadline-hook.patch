@@ -1,0 +1,36 @@
+diff --git a/NativeAdrenoSubmit.cpp b/NativeAdrenoSubmit.cpp
+index 1b7508d..261c38d 100644
+--- a/NativeAdrenoSubmit.cpp
++++ b/NativeAdrenoSubmit.cpp
+@@ -41,6 +41,17 @@ static bool auditsWanted()
+ /* Fence waits: [0] calls, [1] timeouts, [2] the fence of the last timed-out wait, [3] the fence value the GPU had written then, [4] the newest fence handed out,
+  * [5] the newest completed, [6] waits for a fence no job holds (observeFence path), [7] the last fence refused as never submitted. */
+ extern "C" {volatile uint32_t native_adreno_fence_wait[8];}
++/* M2 (iceland): fence-deadline boost hooks (IcelandGpuPower.cpp). Weak so plain Adreno740 builds/tests stay linkable; the device archive defines them. */
++extern "C" void iceland_gpu_fence_deadline_notify(uint32_t fence,uint64_t remaining_us) __attribute__((weak_import));
++extern "C" void iceland_gpu_fence_deadline_cancel(uint32_t fence) __attribute__((weak_import));
++namespace {
++/* Removes this waiter's armed deadline on every exit path (completed, timeout, error), so a finished fence never
++ * triggers a late boost on an idle GPU. */
++struct IcelandFenceBoostWait {
++    bool armed=false; uint32_t fence=0;
++    ~IcelandFenceBoostWait() { if(armed && &iceland_gpu_fence_deadline_cancel) iceland_gpu_fence_deadline_cancel(fence); }
++};
++}
+ extern "C" {volatile uint32_t native_adreno_stall_capture_status;}
+ /* The CP's state once a fence stopped advancing (NativeAdrenoRing::stallState): [0] the fence, [1] the timed-out waits of it so far, then
+  * the ring's words. Taken at the 10th and again at the 1000th timed-out wait of the fence that is the next to complete. native_adreno_stall_mem
+@@ -1496,6 +1507,13 @@ IOReturn NativeAdrenoSubmit::wait(uint32_t fence,const NativeAdrenoRingClock *cl
+     native_adreno_fence_wait[0]=native_adreno_fence_wait[0]+1;native_adreno_unstick[13]=timeout_us;
+     NativeAdrenoRing *const r=job?ring(job->ring):ringOfFence(fence);
+     if(!r)return kIOReturnBadArgument;
++    /* M2 (iceland): a waiter with a deadline arms the GPU fence-deadline boost (3 ms before the deadline, 50 ms); the
++     * guard cancels it when this wait finishes so completed fences do not fire a ghost boost while the GPU is idle. */
++    IcelandFenceBoostWait fboost;
++    if(timeout_us && &iceland_gpu_fence_deadline_notify) {
++        iceland_gpu_fence_deadline_notify(fence,timeout_us);
++        fboost.armed=true;fboost.fence=fence;
++    }
+     if(!job) {
+         native_adreno_fence_wait[6]=native_adreno_fence_wait[6]+1;
+         const NativeAdrenoRingFence passed=waitOnRing(r,false,fence,clock,timeout_us,&observed);

@@ -1,5 +1,6 @@
 # Strict zero-binaries policy: never commit checkouts, firmware blobs, IPSWs, or build outputs.
 checkouts/
+checkouts-ipados27/
 inputs/
 out/
 build/
@@ -32,6 +33,7 @@ build/
 # Local secrets / machine-specific config
 unixnu.local.toml
 .env.local
+local/
 
 # OS / Editor files
 .DS_Store

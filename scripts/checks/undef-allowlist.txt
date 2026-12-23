@@ -1,0 +1,3 @@
+# Symbols provided by Apple's prelinked 26C5035r kernelcache/kexts or compiler
+# runtime helpers that are intentionally not defined by open-source archives.
+# One symbol per line; '#' starts a comment.

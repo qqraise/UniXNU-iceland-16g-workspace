@@ -1,0 +1,96 @@
+--- a/package/wifi/IcelandWifiRuntime.cpp
++++ b/package/wifi/IcelandWifiRuntime.cpp
+@@ -45,8 +45,16 @@
+ void iceland_wifi_pcie_quiesce(void);
+ void iceland_wifi_runtime_wake(void);
+ void sheng_wifi_wake(void);
++void sheng_wifi_awdl_start(const uint8_t mac[6]) __attribute__((weak_import));
++void sheng_wifi_awdl_radio_power(int on) __attribute__((weak_import));
++void sheng_wifi_awdl_sleep_quiesce(void) __attribute__((weak_import));
++bool iceland_wifi_net_power_on(void) __attribute__((weak_import));
+ int iceland_peach_cold_reset_retrain(void);
+ }
++
++// Phase M3: default no-op for the Bluetooth/AWDL channel-6 coexistence hook. If a Bluetooth
++// build provides sheng_bt_set_awdl_coex(), its strong definition overrides this weak one.
++extern "C" __attribute__((weak)) void sheng_bt_set_awdl_coex(int active) { (void)active; }
+ 
+ namespace {
+ constexpr uint64_t kGcc    = 0x00100000ULL;
+@@ -464,6 +472,10 @@
+     uint64_t nextLinkLogMs = 0ULL;
+     uint64_t rxWdMovedMs = 0ULL, rxWdPassMs = 0ULL, rxWdKickMs = 0ULL;
+     uint32_t rxWdFrames = 0u, rxWdScans = 0u;
++    uint64_t recoverOffAtMs = 0ULL, rxStallLastMs = 0ULL;
++    uint32_t rxStallBurst = 0u, recoverCount = 0u;
++    uint32_t recoverEnable = 1u;
++    PE_parse_boot_argn("icewifi_recover", &recoverEnable, sizeof(recoverEnable));
+     uint64_t sliceStarted = pNowNs();
+ 
+     for (;;) {
+@@ -479,6 +491,11 @@
+             if (mode >= 3u) {
+                 iceland_power_log("iceland-wifi: Phase 3 attaching en0 data plane (IcelandWifiNet)\n");
+                 sheng_wifi_net_start(st.mac);
++                // Phase M3: wire awdl0 for AirDrop only when the en0 data plane is attached.
++                if (sheng_wifi_awdl_start) {
++                    iceland_power_log("iceland-wifi: awdl start (wifi=%u)\n", mode);
++                    sheng_wifi_awdl_start(st.mac);
++                }
+             }
+             if (opd2513_ufs_heartbeat_flush) opd2513_ufs_heartbeat_flush(mode >= 3u ? "wifi-phase3-en0" : "wifi-phase2-mission");
+         }
+@@ -549,14 +566,42 @@
+             } else if (rxWdMovedMs && (now - rxWdMovedMs) >= 15000ULL && (now - rxWdKickMs) >= 30000ULL) {
+                 rxWdMovedMs = now;
+                 rxWdKickMs = now;
+-                iceland_power_log("iceland-wifi: rx stall 15s (rx=%u msi=%u) -> disconnect\n",
+-                                  nw_wifi_stats.frames, static_cast<unsigned>(gMsiCount));
++                rxStallBurst = (rxStallLastMs && (now - rxStallLastMs) <= 120000ULL) ? rxStallBurst + 1u : 1u;
++                rxStallLastMs = now;
++                iceland_power_log("iceland-wifi: rx stall 15s #%u (rx=%u scans=%u msi=%u) -> disconnect\n",
++                                  rxStallBurst, nw_wifi_stats.frames, nw_wifi_stats.scans,
++                                  static_cast<unsigned>(gMsiCount));
+                 nw_wifi_disconnect();
+                 sheng_wifi_wake();
++                // Phase M3: repeated stalls within 2 minutes mean the firmware/WMI path is wedged.
++                // Mirror mzakamin's WMI-hang recovery at board level: power-cycle the radio through
++                // nw_wifi_power(); icewifi_recover=0 disables this escalation.
++                const bool userPowerOn = !iceland_wifi_net_power_on || iceland_wifi_net_power_on();
++                if (recoverEnable && userPowerOn && rxStallBurst >= 3u && recoverOffAtMs == 0ULL) {
++                    recoverCount++;
++                    rxStallBurst = 0u;
++                    iceland_power_log("iceland-wifi: recovery #%u -> radio power cycle (off)\n", recoverCount);
++                    nw_wifi_power(0);
++                    if (sheng_wifi_awdl_radio_power) sheng_wifi_awdl_radio_power(0);
++                    sheng_wifi_wake();
++                    recoverOffAtMs = now + 300ULL;
++                }
+             }
+             rxWdPassMs = now;
+         }
+ 
++        if (recoverOffAtMs != 0ULL && now >= recoverOffAtMs) {
++            recoverOffAtMs = 0ULL;
++            if (!iceland_wifi_net_power_on || iceland_wifi_net_power_on()) {
++                iceland_power_log("iceland-wifi: recovery #%u -> radio power cycle (on)\n", recoverCount);
++                nw_wifi_power(1);
++                if (sheng_wifi_awdl_radio_power) sheng_wifi_awdl_radio_power(1);
++                sheng_wifi_wake();
++            } else {
++                iceland_power_log("iceland-wifi: recovery #%u -> user disabled Wi-Fi; staying off\n", recoverCount);
++            }
++        }
++
+         if (!busy) {
+             if (gMsiAttached) {
+                 const unsigned wait = nw_wifi_wait_ms(200u);
+@@ -627,6 +672,8 @@
+ }
+ 
+ extern "C" void iceland_wifi_pcie_quiesce(void) {
++    if (sheng_wifi_awdl_sleep_quiesce) sheng_wifi_awdl_sleep_quiesce();
++    if (sheng_wifi_awdl_radio_power) sheng_wifi_awdl_radio_power(0);
+     wifiPcieQuiesceInternal("halt-restart");
+ }
+ 

@@ -1,0 +1,115 @@
+{
+  "target": "macos27",
+  "runner": "macos-26",
+  "unixnu": {
+    "repository": "https://github.com/UniXNU/UniXNU",
+    "commit": "d8210e089792946841ca23a8ff39f3b3641b002f",
+    "submodules": {
+      "drivers/AdrenoMetal": "73d582fd4d5772b1f5fa83581a25077a16f2b6cd",
+      "drivers/Adreno740": "54b41b8f59e90a167f6f75160739c5f825945fbc",
+      "drivers/GopFramebuffer": "b0d812d578efa2acb005b66f73168891719af09a",
+      "kits/AdrenoPM4": "282606b528b2595bc4274ea7490b62b323f35a5f",
+      "kits/AdrenoFirmware": "20ad3d7aca14bd46aecab6335c780f5413fa054b"
+    }
+  },
+  "mesa": {
+    "mirror": "https://chromium.googlesource.com/external/gitlab.freedesktop.org/mesa/mesa",
+    "commit": "85fda3b36405bcaea8bffc64aa4f2651dc90770d",
+    "patches": "unixnu/scripts/data/adreno-compiler-inputs.json"
+  },
+  "translator": {
+    "repository": "https://github.com/steelbrain/metal2vulkan",
+    "commit": "555b13d57e09bff70996a88cff64f1275256d5cf"
+  },
+  "patches": {
+    "adrenoprobed_macos_gate": {
+      "path": "patches/adrenoprobed-macos-gate.patch",
+      "applies_to": "drivers/AdrenoMetal",
+      "sha256": "6e5996b712a1d38c3ebf8b7bbe8effc1fe4a9afb6ce67416a85a51f12296a4b9"
+    },
+    "turnip_smoke_macos_service": {
+      "path": "patches/adrenometal-turnip-smoke-macos-service.patch",
+      "applies_to": "drivers/AdrenoMetal",
+      "sha256": "f43e50e39621b316245f089de042f5179b3326b3cf630e82400f83ae39a67034"
+    },
+    "function_lookup_errors": {
+      "path": "patches/adrenometal-function-lookup-errors.patch",
+      "applies_to": "drivers/AdrenoMetal",
+      "sha256": "e392601a4bf41b953b76a2ba5e126b5acb78408f53f3d12777e52f28cd0dccd4"
+    },
+    "universal_library_entries": {
+      "path": "patches/adrenometal-universal-library-entries.patch",
+      "applies_to": "drivers/AdrenoMetal",
+      "sha256": "b464870341f2dd9fe3cf2ca03163ece093f700e15f86edbd0bda3be211e306f3"
+    },
+    "mac_gpu_profile": {
+      "path": "patches/adrenometal-mac-gpu-profile.patch",
+      "applies_to": "drivers/AdrenoMetal",
+      "sha256": "a5ee3fafec116512acfe619a99c5c1f423d7c17d7fd57395b326b20848ca9b02"
+    },
+    "ci_mps": {
+      "path": "patches/adrenometal-ci-mps.patch",
+      "applies_to": "drivers/AdrenoMetal",
+      "sha256": "413c8655519f65c0ebc041ba00a3ed2d54e0122760daa916eb841b0196171e98"
+    },
+    "half_each_operation": {
+      "path": "patches/adrenometal-half-each-operation.patch",
+      "applies_to": "drivers/AdrenoMetal",
+      "sha256": "7a1c80c5b0ddbf692aa35f74c24576388dea0452a1346953f59ff4325eb02609"
+    },
+    "recovered_object_restart": {
+      "path": "patches/adrenometal-recovered-object-restart.patch",
+      "applies_to": "drivers/AdrenoMetal",
+      "sha256": "bf3daeece41f5443f7bdd2f61d407a6137d43a2f6a7c837a9aeb97431d62217c"
+    },
+    "gpu_prime_switch": {
+      "path": "patches/adrenometal-gpu-prime-switch.patch",
+      "applies_to": "drivers/AdrenoMetal",
+      "sha256": "8f23748165681e3fa81dffaaf5ddbdeaff46c5d31aa595569d8bb971a4eabc8d"
+    }
+  },
+  "mesa_patches": {
+    "mesa_iceland_1": {
+      "path": "patches/mesa-iceland-1-bo-finish-order.patch",
+      "sha256": "9242559aa6f47efc4b9ea485883302a11a9f21fb0d482eb937419a7bda29c4ca"
+    },
+    "mesa_iceland_2": {
+      "path": "patches/mesa-iceland-2-ir3-round-default.patch",
+      "sha256": "38bdd09a2e4ca4ed0f4fb5939dabff178d51cefdefb227e89f32675e76feb264"
+    },
+    "mesa_iceland_4": {
+      "path": "patches/mesa-iceland-4-macos-service.patch",
+      "sha256": "91dc91d297ac6ee611879e2c13504c2217fb858d0e3a566ec5ee4478dcfd5c3c"
+    },
+    "mesa_iceland_5": {
+      "path": "patches/mesa-iceland-5-dsb-submit.patch",
+      "sha256": "9c2f9d9cab90b0ddd54db998dae6e5240fbdc26942f21461127af50af032215e"
+    },
+    "mesa_c1_tu_cs_pr206": {
+      "path": "patches/mesa-c1-tu-cs-failed-stream-pr206.patch",
+      "sha256": "2b3ff4531ad3cc2e299ee841b491b014740ebb8ef304b1e6a1983e6563988808"
+    },
+    "mesa_c1_tu_builtin_pack_delta": {
+      "path": "patches/mesa-c1-tu-builtin-pack-pr134-delta.patch",
+      "sha256": "136e4cf384ad0f918fc55957517e96a009d90d0343a81e2670a8bf3cb0a37808"
+    }
+  },
+  "shader_check": {
+    "mesa_shim_patch": {
+      "path": "patches/mesa-shim-a840.patch",
+      "sha256": "1bb787733fb7cfbdb086128f6092b4e95e4c0272533a238eb8ad319168b1bf04",
+      "note": "the Linux shader-check job only: applied after verify-pins, never part of the Turnip that ships"
+    }
+  },
+  "sources": {
+    "absentd": {
+      "path": "absent-service/absentd.c",
+      "from": "https://github.com/UniXNU/UniXNU",
+      "commit": "9248bdac8f06f6faa47a03304ad4e40cde5d5296",
+      "upstream_path": "scripts/absent-service/absentd.c",
+      "upstream_sha256": "75c4333bcac915a6b0efda296347a6b7c3437382575f3af3cdd73aec1cb2df3e",
+      "sha256": "64be13ebe39deca7de2dce7054b9345e375bb1151d517258b4812e57811c3dae",
+      "note": "the pin's file with one provenance line prepended; the rest is byte-identical"
+    }
+  }
+}

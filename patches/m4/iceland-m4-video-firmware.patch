@@ -1,0 +1,210 @@
+diff --git a/package/video/IcelandVideoProbe.cpp b/package/video/IcelandVideoProbe.cpp
+--- a/package/video/IcelandVideoProbe.cpp
++++ b/package/video/IcelandVideoProbe.cpp
+@@ -56,7 +56,14 @@
+ constexpr unsigned kSidCount     = 4u;
+ constexpr uint16_t kSids[kSidCount] = { 0x1940u, 0x1943u, 0x1944u, 0x1a20u };
+ constexpr uint32_t kWrapperEfuseMonitor = 0xb0008u;
+-const char kFirmware[] = "/private/var/firmware/vpu40_2v.mbn";
++// Phase M4: firmware staged by scripts/stage-video-firmware.py in the boot
++// addon lands at /private/var/ngpu/firmware/vpu40_2v.mbn (NGPUADD2 firmware/
++// prefix).  Keep the legacy /private/var/firmware path for manual installs.
++const char kFirmwareCandidates[][64] = {
++    "/private/var/ngpu/firmware/vpu40_2v.mbn",
++    "/private/var/firmware/vpu40_2v.mbn",
++};
++constexpr unsigned kFirmwareCandidateCount = sizeof(kFirmwareCandidates) / sizeof(kFirmwareCandidates[0]);
+ 
+ enum Stage { StMapped = 1, StDomain, StQueues, StInterrupt, StThreads, StReady };
+ 
+@@ -358,9 +365,15 @@
+ int loadFirmwareImage() {
+     void *file = nullptr;
+     uint64_t size = 0;
+-    int rc = sheng_fw_open(kFirmware, &file, &size);
++    int rc = -1;
++    const char *usedPath = kFirmwareCandidates[0];
++    for (unsigned i = 0; i < kFirmwareCandidateCount; ++i) {
++        rc = sheng_fw_open(kFirmwareCandidates[i], &file, &size);
++        usedPath = kFirmwareCandidates[i];
++        if (rc == 0) break;
++    }
+     if (rc) {
+-        iceland_power_log("[video] fw open %s failed rc=%d\n", kFirmware, rc);
++        iceland_power_log("[video] fw open %s failed rc=%d\n", usedPath, rc);
+         return -rc;
+     }
+     QcomMdtImage *image = IOMallocType(QcomMdtImage);
+@@ -465,7 +478,7 @@
+     sheng_fw_close(file);
+     if (!rc) {
+         iceland_power_log("[video] fw %s loaded (%llu B -> 0x%llx PAS %u)\n",
+-                          kFirmware, (unsigned long long)size, (unsigned long long)kCarveout, QCOM_IRIS_PAS_ID);
++                          usedPath, (unsigned long long)size, (unsigned long long)kCarveout, QCOM_IRIS_PAS_ID);
+     }
+     return rc;
+ }
+diff --git a/scripts/stage-video-firmware.py b/scripts/stage-video-firmware.py
+--- /dev/null
++++ b/scripts/stage-video-firmware.py
+@@ -0,0 +1,85 @@
++#!/usr/bin/env python3
++# SPDX-License-Identifier: BSD-2-Clause-Patent
++"""Stage the SM8850P Iris VPU 4.0 firmware for the boot add-on (Phase M4).
++
++Usage: stage-video-firmware.py <output-dir> (called from build-boot-runtime.py firmware_tools).
++
++Reads the machine-local OPD2513 firmware (never committed):
++  inputs/video-fw/vpu40_2v.mbn (override with ICELAND_VIDEO_FW_DIR)
++Produces:
++  <out>/firmware/vpu40_2v.mbn     vendor firmware image
++  <out>/report.json               firmware_prefix=firmware, directory=firmware
++The NGPUADD2 add-on installs firmware/ under /private/var/ngpu/firmware, which
++IcelandVideoProbe.cpp tries first (/private/var/ngpu/firmware/vpu40_2v.mbn),
++then the legacy /private/var/firmware/vpu40_2v.mbn.
++"""
++import hashlib
++import json
++import os
++import sys
++from pathlib import Path
++
++FIRMWARE_NAME = "vpu40_2v.mbn"
++KNOWN_SHA256 = "2e6f3df02d75c3a912cab1721395a198f6946877fab25fa635804dbc60b5ce44"
++CARVEOUT_BYTES = 8 << 20
++MIN_BYTES = 64 * 1024
++
++
++def fail(message):
++    raise SystemExit(f"stage-video-firmware: {message}")
++
++
++def find_workspace_root():
++    for parent in Path(__file__).resolve().parents:
++        if (parent / "repos-m4.env").is_file() or (parent / "inputs" / "video-fw").is_dir():
++            return parent
++    raise SystemExit("cannot locate workspace root (looking for repos-m4.env / inputs/video-fw)")
++
++
++def main():
++    if len(sys.argv) != 2:
++        fail("usage: stage-video-firmware.py <output-dir>")
++    out = Path(sys.argv[1]).resolve()
++
++    ws_root = find_workspace_root()
++    env_dir = os.environ.get("ICELAND_VIDEO_FW_DIR")
++    candidates = [Path(env_dir).expanduser()] if env_dir else [
++        ws_root / "inputs" / "video-fw",
++        ws_root / "local" / "video-fw",
++    ]
++    source = None
++    for folder in candidates:
++        path = folder / FIRMWARE_NAME
++        if path.is_file():
++            source = path
++            break
++    if source is None:
++        fail("missing %s; copy it from the tablet's /vendor/firmware into %s "
++             "(machine-local, never commit)" % (FIRMWARE_NAME, candidates[0]))
++
++    data = source.read_bytes()
++    if len(data) < MIN_BYTES or len(data) > CARVEOUT_BYTES:
++        fail("%s is %d bytes (expected %d..%d)" % (source, len(data), MIN_BYTES, CARVEOUT_BYTES))
++    if data[:6] != b"\x7fELF\x01\x01":
++        fail("%s is not a 32-bit little-endian ELF firmware (bad magic)" % source)
++    digest = hashlib.sha256(data).hexdigest()
++    if digest != KNOWN_SHA256:
++        print("stage-video-firmware: note: sha256 %s differs from the community build %s"
++              % (digest[:16], KNOWN_SHA256[:16]))
++
++    staged = out / "firmware"
++    staged.mkdir(parents=True, exist_ok=True)
++    (staged / FIRMWARE_NAME).write_bytes(data)
++    report = {
++        "component": "video-firmware",
++        "source": str(source),
++        "firmware_prefix": "firmware",
++        "directory": "firmware",
++        "files": [{"name": FIRMWARE_NAME, "bytes": len(data), "sha256": digest}],
++    }
++    (out / "report.json").write_text(json.dumps(report, indent=2) + "\n")
++    print("stage-video-firmware: staged %s (%d bytes, sha256 %s)" % (FIRMWARE_NAME, len(data), digest[:16]))
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/scripts/stage-camera-userland.py b/scripts/stage-camera-userland.py
+--- /dev/null
++++ b/scripts/stage-camera-userland.py
+@@ -0,0 +1,71 @@
++#!/usr/bin/env python3
++# SPDX-License-Identifier: BSD-2-Clause-Patent
++"""Stage the signed camera CoreMediaIO userland into the boot add-on (Phase M4).
++
++Called by build-boot-runtime.py via [payload.runtime].firmware_tools with an
++output directory.  Reuses the offline pinned iceland-gpu-userland checkout
++(ensured by setup-workspace.sh) through scripts/build-camera-userland.sh, then
++copies the signed app/probe under firmware/bin/ of the stage directory.
++build-boot-runtime.py merges firmware/ into the single main NGPUADD2 add-on and
++addon_hashes() automatically appends the 3 CDHashes to the owner trust bundle.
++"""
++import json
++import shutil
++import subprocess
++import sys
++from pathlib import Path
++
++
++def find_workspace_root():
++    for parent in Path(__file__).resolve().parents:
++        if (parent / "repos-m4.env").is_file() or (parent / "inputs" / "gpu-fw").is_dir():
++            return parent
++    raise SystemExit("stage-camera-userland: cannot locate workspace root")
++
++
++def main():
++    if len(sys.argv) != 2:
++        raise SystemExit("usage: stage-camera-userland.py <output-dir>")
++    out = Path(sys.argv[1]).resolve()
++    ws = find_workspace_root()
++    build_dir = ws / "build/camera-userland/work"
++    manifest = ws / "build/camera-userland/camera-cmio/userland-manifest.json"
++    host = build_dir / "IcelandCameraHost.app/Contents/MacOS/IcelandCameraHost"
++    ext = build_dir / ("IcelandCameraHost.app/Contents/Library/SystemExtensions/"
++                       "org.iceland.camera.extension.systemextension/Contents/MacOS/IcelandCamera")
++    probe = build_dir / "iceland-camera-probe"
++
++    if not manifest.is_file() or not all(p.is_file() for p in (host, ext, probe)):
++        subprocess.run(["bash", str(ws / "scripts/build-camera-userland.sh")], check=True)
++    if not manifest.is_file():
++        raise SystemExit("stage-camera-userland: build produced no userland-manifest.json")
++
++    data = json.loads(manifest.read_text())
++    hashes = [entry["cdhash"] for product in data.get("products", []) for entry in product.get("files", [])
++              if entry.get("cdhash")]
++    if len(hashes) < 3 or any(len(h) != 40 for h in hashes):
++        raise SystemExit("stage-camera-userland: expected 3 signed 40-hex CDHashes, got %r" % (hashes,))
++
++    stage = out / "firmware" / "bin"
++    stage.mkdir(parents=True, exist_ok=True)
++    app_src = build_dir / "IcelandCameraHost.app"
++    app_dst = stage / "IcelandCameraHost.app"
++    if app_dst.exists():
++        shutil.rmtree(app_dst)
++    shutil.copytree(app_src, app_dst)
++    shutil.copy2(probe, stage / "iceland-camera-probe")
++
++    report = {
++        "component": "camera-userland",
++        "firmware_prefix": "firmware",
++        "directory": "firmware",
++        "install_prefix": "/private/var/ngpu/firmware/bin",
++        "cdhashes": sorted(set(hashes)),
++    }
++    (out / "report.json").write_text(json.dumps(report, indent=2) + "\n")
++    print("stage-camera-userland: staged IcelandCameraHost.app + iceland-camera-probe "
++          "(%d CDHashes for owner trust)" % len(set(hashes)))
++
++
++if __name__ == "__main__":
++    main()

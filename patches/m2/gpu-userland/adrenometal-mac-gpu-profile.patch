@@ -1,0 +1,102 @@
+diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
+index b0e4293..e13362c 100644
+--- a/NativeBridgeMetalFrontend.mm
++++ b/NativeBridgeMetalFrontend.mm
+@@ -6770,7 +6770,56 @@ static uint64_t askAnswer(SEL cmd,NSUInteger arg) {
+ static NSUInteger countArgAnswer(id,SEL cmd,NSUInteger arg) {return (NSUInteger)askAnswer(cmd,arg);}
+ static BOOL flagArgAnswer(id,SEL cmd,NSUInteger arg) {return askAnswer(cmd,arg)!=0;}
+ static BOOL (*gFamilyAnswer)(id,SEL,NSUInteger);
++#if TARGET_OS_OSX
++// M2 (iceland-gpu-userland): optional Mac GPU profile, boot-arg agx-mac-profile=1 or NATIVE_METAL_MAC_PROFILE=1, off by default.
++// With the profile Core Image takes portable kernels instead of Apple-GPU paths this runtime cannot serve; framebuffer fetch
++// stays the runtime's own answer (yes on Turnip) unless agx-mac-fetch=0 disables it with Core Animation's generic shaders.
++static bool macProfile() {
++ static int on=-1;
++ if(on<0) {
++  const char *env=getenv("NATIVE_METAL_MAC_PROFILE");
++  char args[1024]={};size_t size=sizeof args-1;
++  on=(env && !strcmp(env,"1")) || (sysctlbyname("kern.bootargs",args,&size,nullptr,0)==0 && strstr(args,"agx-mac-profile=1"));
++ }
++ return on!=0;
++}
++static NSUInteger macLinearAlignment(id,SEL cmd,NSUInteger format) {
++ const NSUInteger own=(NSUInteger)askAnswer(cmd,format);
++ return own<64?64:own;
++}
++static uint64_t macFeatureProfile(id,SEL) {return 10001;}
++static NSUInteger macSurfaceAlignment(id,SEL) {return 16;}
++static BOOL macNo(id,SEL) {return NO;}
++static bool macFetch() {
++ static int on=-1;
++ if(on<0) {
++  const char *env=getenv("NATIVE_METAL_MAC_FETCH");
++  char args[1024]={};size_t size=sizeof args-1;
++  on=!((env && !strcmp(env,"0")) || (sysctlbyname("kern.bootargs",args,&size,nullptr,0)==0 && strstr(args,"agx-mac-fetch=0")));
++ }
++ return on!=0;
++}
++static void macDisableGenericShaders() {
++ static dispatch_once_t once;
++ dispatch_once(&once,^{
++  if(getenv("CA_DISABLE_GENERIC_SHADERS") || getenv("CA_FORCE_GENERIC_SHADERS"))return;
++  setenv("CA_DISABLE_GENERIC_SHADERS","1",0);
++  auto name=(const char *(*)(int))dlsym(RTLD_DEFAULT,"CAGetDebugOptionEnvVariableName");
++  auto set=(void (*)(int,bool))dlsym(RTLD_DEFAULT,"CASetDebugOption");
++  for(int i=0;name && set && i<4096;i++) {
++   const char *option=name(i);
++   if(!option)break;
++   if(strcmp(option,"CA_DISABLE_GENERIC_SHADERS"))continue;
++   dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE,0),^{set(i,true);});
++   break;
++  }
++ });
++}
++#endif
+ static BOOL familyForCaller(id self,SEL _cmd,NSUInteger family) {
++#if TARGET_OS_OSX
++ if(macProfile())return family==MTLGPUFamilyCommon1 || family==MTLGPUFamilyCommon2 || family==MTLGPUFamilyCommon3 || family==MTLGPUFamilyMac2;
++#endif
+  if(family>=1003 && family<2000) {   // MTLGPUFamilyApple3 and up
+   Dl_info caller;
+   if(dladdr(__builtin_return_address(0),&caller) && caller.dli_fname && strstr(caller.dli_fname,"/RenderBox.framework/"))return NO;
+@@ -6863,6 +6912,40 @@ static void installAnswers(Class cls) {
+   gFamilyAnswer=(BOOL (*)(id,SEL,NSUInteger))method_getImplementation(family);
+   method_setImplementation(family,(IMP)familyForCaller);
+  }
++#if TARGET_OS_OSX
++ // M2 (iceland-gpu-userland): Mac GPU profile's withheld features and linear alignment (macProfile).
++ if(macProfile()) {
++  for(const char *name:{"supportsFunctionPointers","supportsFunctionPointersFromRender","supportsDynamicLibraries","supportsRenderDynamicLibraries",
++                         "supportsRaytracing","supportsRaytracingFromRender","supportsPrimitiveMotionBlur","supportsSIMDGroup","supportsSIMDReduction",
++                         "supportsSIMDShuffleAndFill","supportsSIMDGroupMatrix","supportsQuadGroup","supportsTileShaders","supportsImageBlocks"}) {
++   SEL sel=sel_registerName(name);
++   gAnswers[sel]=0;
++   if(!class_addMethod(cls,sel,(IMP)flagAnswer,"B16@0:8"))class_replaceMethod(cls,sel,(IMP)flagAnswer,"B16@0:8");
++  }
++  SEL linear=sel_registerName("minimumLinearTextureAlignmentForPixelFormat:");
++  if(!class_addMethod(cls,linear,(IMP)macLinearAlignment,"Q24@0:8Q16"))class_replaceMethod(cls,linear,(IMP)macLinearAlignment,"Q24@0:8Q16");
++  const struct {const char *name;IMP imp;const char *types;} fixed[]={
++   {"featureProfile",(IMP)macFeatureProfile,"Q16@0:8"},
++   {"iosurfaceTextureAlignmentBytes",(IMP)macSurfaceAlignment,"Q16@0:8"},
++   {"deviceLinearReadOnlyTextureAlignmentBytes",(IMP)macSurfaceAlignment,"Q16@0:8"},
++   {"supportsMemorylessRenderTargets",(IMP)macNo,"B16@0:8"},
++  };
++  for(const auto &f:fixed) {
++   SEL sel=sel_registerName(f.name);
++   if(!class_addMethod(cls,sel,f.imp,f.types))class_replaceMethod(cls,sel,f.imp,f.types);
++  }
++  const SEL fetch=sel_registerName("isFramebufferReadSupported");
++  const auto own=gAnswers.find(fetch);
++  const bool fetches=macFetch() && own!=gAnswers.end() && own->second!=0;
++  if(!fetches) {
++   if(!class_addMethod(cls,fetch,(IMP)macNo,"B16@0:8"))class_replaceMethod(cls,fetch,(IMP)macNo,"B16@0:8");
++   macDisableGenericShaders();
++  }
++  GLOG(@"native-metal: Mac GPU profile (agx-mac-profile=1): Common1-3 and Mac2 (featureProfile 10001), no Apple family, linear rows of 64 "
++      "bytes or more, IOSurface and read-only linear alignment 16, no memoryless targets, framebuffer fetch %s",
++      fetches?"as the runtime answers (yes)":"NO (CA_DISABLE_GENERIC_SHADERS)");
++ }
++#endif
+  if(Method sampleCount=class_getInstanceMethod(cls,@selector(supportsTextureSampleCount:))) {
+   gSampleCountAnswer=(BOOL (*)(id,SEL,NSUInteger))method_getImplementation(sampleCount);
+   method_setImplementation(sampleCount,(IMP)sampleCountAnswer);

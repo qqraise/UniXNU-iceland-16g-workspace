@@ -1,0 +1,72 @@
+--- a/package/build-iceland-adreno840.py
++++ b/package/build-iceland-adreno840.py
+@@ -13,6 +13,7 @@
+ import shutil
+ import struct
+ import subprocess
++import sys
+ from pathlib import Path
+ 
+ DEVICE_DEFAULT = Path(__file__).resolve().parents[1]
+@@ -238,13 +239,38 @@
+ 
+     objects = []
+ 
+-    # 1. Embed verified OPD2513 gen80200 GPU firmware blobs
++    # 1. Embed verified OPD2513 gen80200 GPU firmware blobs.
++    # ICELAND_GPU_FW_OPTIONAL=1 (used only by the pure open-source M0 gate)
++    # substitutes zero-size fallback symbols when proprietary firmware is
++    # absent or mismatched; the GPU probe then stays inert. Strict builds keep
++    # the SHA-256 gate and refuse bad blobs.
++    fw_optional = os.environ.get('ICELAND_GPU_FW_OPTIONAL') == '1'
++    fw_missing = []
+     fw_asm = ['\t.section __DATA,__const\n']
+     for sym, (fname, expected_sha) in EXPECTED_FIRMWARE.items():
+         fpath = fw_dir / fname
+-        require(fpath.is_file(), f'Missing GPU firmware: {fpath}')
+-        actual = sha(fpath)
+-        require(actual == expected_sha, f'SHA-256 mismatch for {fname}: got {actual}, want {expected_sha}')
++        reason = None
++        if not fpath.is_file():
++            reason = f'Missing GPU firmware: {fpath}'
++        else:
++            actual = sha(fpath)
++            if actual != expected_sha:
++                reason = f'SHA-256 mismatch for {fname}: got {actual}, want {expected_sha}'
++        if reason is not None:
++            if not fw_optional:
++                raise SystemExit(f'FATAL: {reason}')
++            fw_missing.append(reason)
++            fw_asm.append(
++                f'\t.p2align 4\n'
++                f'\t.globl _{sym}\n'
++                f'_{sym}:\n'
++                f'\t.byte 0\n'
++                f'\t.p2align 3\n'
++                f'\t.globl _{sym}_size\n'
++                f'_{sym}_size:\n'
++                f'\t.quad 0\n'
++            )
++            continue
+         size = fpath.stat().st_size
+         fw_asm.append(
+             f'\t.p2align 4\n'
+@@ -256,6 +282,9 @@
+             f'_{sym}_size:\n'
+             f'\t.quad {size}\n'
+         )
++    if fw_missing:
++        print(f'WARNING: GPU firmware not embedded ({len(fw_missing)}/4 missing or mismatched; '
++              f'open-source gate mode, GPU probe inert): ' + '; '.join(fw_missing), file=sys.stderr)
+     fw_s = objs_dir / 'iceland_gpu_firmware.S'
+     fw_o = objs_dir / 'iceland_gpu_firmware.o'
+     fw_s.write_text(''.join(fw_asm))
+@@ -353,7 +382,7 @@
+     archive = out / 'libAdreno740.a'
+     archive.unlink(missing_ok=True)
+     run(['xcrun', 'ar', 'rcs', str(archive), *map(str, objects)])
+-    print(f'SUCCESS Adreno840 (OPD2513 pure UniXNU): {len(objects)} objects -> {archive} ({archive.stat().st_size} B)')
++    print(f'SUCCESS Adreno840 (OPD2513 pure UniXNU): {len(objects)} objects -> {archive} ({archive.stat().st_size} B)' + (f' [firmware-stub={len(fw_missing)}/4]' if fw_missing else ''))
+ 
+ 
+ if __name__ == '__main__':

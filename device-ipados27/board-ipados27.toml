@@ -1,0 +1,278 @@
+schema_version = 2
+
+[board]
+name = "iceland"
+soc = "SM8850P"
+soc_source = "sm8850"
+os_profile = "ipados-27.0.1-24A446"
+description = "OnePlus Pad 3 Pro (OPD2513 / OP6547L1, SM8850P, 16 GB RAM, 3392x2400)"
+kit = "iceland"
+
+[arch]
+# Hardware-verified 4 KiB pages only (no 16 KiB granularity); GPU stays 4 KiB.
+page_size = 4096
+
+[userdata]
+# Dedicated non-overlapping 300.000 GiB UniXNU partition (sda20 "unixnu", merged 155 GiB WinData sda21 back into unixnu).
+first_lba = 45801216
+last_lba = 124444415
+lba_bytes = 4096
+
+[components]
+# Phase 1 minimal bootable loop: 4K kernel + UFS + GOP soft rendering.
+# AdrenoFirmware/AdrenoPM4/ArmSmmu4K come back with Phase 3 (Adreno 840).
+include = [
+  "ArmDTPlatform",
+  "ArmCpu",
+  "SoftwareAES",
+  "XnuPrelink",
+  "DarwinBoot",
+  "GopFramebuffer",
+  "AppleKeyStoreState",
+  "RamBlock",
+  "VerifiedRoot",
+]
+
+[kernel]
+defconfig = "iceland_ipados27_4k_defconfig"
+config_fragments = ["arch:configs/common.config", "soc:configs/sm8850.config", "os:configs/ipados.config"]
+patch_series = ["arch:patches/xnu/series", "soc:patches/xnu-12377/series", "os:patches/xnu/series", "device:patches/xnu-12377/series"]
+archives = [
+  "build-corecrypto-14.py",
+  "build-corecrypto-14.py --namespace",
+  "component:ArmDTPlatform",
+  "component:ArmCpu",
+  "component:SoftwareAES",
+  "build-software-aes-bindings.py",
+  "build-libpthread-kernel.py",
+  "component:RamBlock",
+  "component:AppleKeyStoreState",
+  "build-iceland-source-storage.py",
+  "build-iceland-legacy-display-24A446.py",
+  "build-fileset-release-reference.py --tree . --lto",
+]
+
+[kernel.prelink]
+# The ipados-27.0.1-24A446 profile supplies extra_args (--fileset-reference ... --allow-missing);
+# the board must NOT redefine extra_args so those arguments survive the merge.
+# Roots: the profile's 31 entries plus the USB device and host stacks (host mode reaches
+# AppleOnboardSerial and AppleSMC only through an OSDynamicCast metaclass, and they bring
+# Skywalk/RTBuddy; left out, the cast finds nothing). The macOS-only
+# "--root !com.apple.driver.AppleCredentialManager" exclusion is dropped.
+roots = [
+  "com.apple.AppleFSCompression.AppleFSCompressionTypeZlib",
+  "com.apple.driver.AppleARMPlatform",
+  "com.apple.driver.AppleARMWatchdogTimer",
+  "com.apple.driver.AppleAudioClockLibs",
+  "com.apple.driver.AppleEffaceableStorage",
+  "com.apple.driver.AppleIISController",
+  "com.apple.driver.AppleM2ScalerCSCDriver",
+  "com.apple.driver.AppleMobileFileIntegrity",
+  "com.apple.driver.ApplePMGR",
+  "com.apple.driver.IODARTFamily",
+  "com.apple.filesystems.apfs",
+  "com.apple.iokit.CoreAnalyticsFamily",
+  "com.apple.iokit.IOAVFamily",
+  "com.apple.iokit.IOAudio2Family",
+  "com.apple.iokit.IOCECFamily",
+  "com.apple.iokit.IOCryptoAcceleratorFamily",
+  "com.apple.iokit.IOGPUFamily",
+  "com.apple.iokit.IOHDCPFamily",
+  "com.apple.iokit.IOMobileGraphicsFamily",
+  "com.apple.iokit.IOReportFamily",
+  "com.apple.iokit.IOSlowAdaptiveClockingFamily",
+  "com.apple.iokit.IOStorageFamily",
+  "com.apple.iokit.IOSurface",
+  "com.apple.kec.Libm",
+  "com.apple.kec.corecrypto",
+  "com.apple.kext.AppleMatch",
+  "com.apple.kext.CoreTrust",
+  "com.apple.security.AppleImage4",
+  "com.apple.security.sandbox",
+  "com.apple.iokit.IOHIDFamily",
+  "com.apple.iokit.IOHIDEventDriver",
+  "com.apple.iokit.IOUSBDeviceFamily",
+  "com.apple.driver.AppleUSBXDCI",
+  "com.apple.driver.AppleUSBDeviceMux",
+  "com.apple.iokit.IOUSBHostFamily",
+  "com.apple.driver.usb.AppleUSBXHCI",
+  "com.apple.driver.usb.AppleUSBHub",
+  "com.apple.driver.usb.AppleUSBHostCompositeDevice",
+  "com.apple.driver.usb.IOUSBHostHIDDevice",
+  "com.apple.iokit.IOUSBMassStorageDriver",
+  "com.apple.iokit.IOSCSIArchitectureModelFamily",
+  "com.apple.iokit.IOSCSIBlockCommandsDevice",
+  "!com.apple.driver.AppleOnboardSerial",
+  "!com.apple.driver.AppleSMC",
+]
+
+[device_tree]
+source = "device:dts/iceland.dts"
+include_dirs = ["soc:dts"]
+
+[firmware]
+config = "iceland"
+dsc = "Platforms/OnePlus/icelandPkg/iceland.dsc"
+fd = "Build/icelandPkg/{target}_CLANGPDB/FV/SILICIUM_UEFI.fd"
+# Phase M1: KMUIPRO round 32-36 bring-up fix. ASSERT text still reaches the console
+# log, but the breakpoint/dead-loop exits are removed so vendor TZ/SCM asserts under
+# "fastboot boot" cannot freeze the firmware. Applied to Mu_Basecore for the build
+# and reverted afterwards by the unixnu firmware step.
+patches = ["Resources/Patches/iceland-assert-no-halt.patch"]
+submodules = [
+  "Common/Mu",
+  "Common/Mu_OEM_Sample",
+  "Silicium-ACPI",
+  "Silicon/Silicium/OpensslPkg/Library/OpensslLib/openssl",
+]
+packages = [
+  "{uefi}",
+  "{uefi}/Platforms/OnePlus",
+  # Phase M1: the locally extracted Qualcomm DXE tree (QcomPkg.dsc.inc,
+  # QcomPkg/Extra.fdf.inc and the APRIORI IortDtDxe path resolve through it).
+  "{uefi}/Binaries/iceland",
+  "{tree}/package",
+  "{tree}/drivers/DarwinBoot",
+  "{edk2}",
+  "{uefi}/Common/Mu",
+  "{uefi}/Common/Mu_OEM_Sample",
+  "{uefi}/Silicon/Qualcomm",
+  "{uefi}/Silicon/Silicium",
+  "{uefi}/Silicium-ACPI",
+  "{uefi}/Silicium-ACPI/Platforms/OnePlus",
+  "{uefi}/Silicium-ACPI/Silicon/Qualcomm",
+]
+
+[firmware.defines]
+ENABLE_SECUREBOOT = "0"
+MEMORY_PROTECTION = "TRUE"
+SHIP_MODE = "FALSE"
+DEVICE_MODEL = "iceland"
+BUILDID_STRING = "iceland-ipados27"
+OPD2513_UFS_AUTOREBOOT = "0"
+OPD2513_WDT_SELFTEST = "1"
+
+[adt.product.string]
+"artwork-display-gamut" = "sRGB"
+"product-soc-name" = "Qualcomm Snapdragon 8 Elite Gen 5"
+
+[adt.defaults.u32]
+sleep-disabled = 1
+# vmm-present removed: Phase 1 runs the real iPad17,3 identity (chip_id 33090,
+# board-id 12 from the profile) rather than the macOS virtual-platform report.
+"kern.maxvnodes" = 78848
+
+[adt.chosen.u32]
+kernel-ctrr-to-be-enabled = 0
+
+[payload]
+volume = "ICELANDESP"
+size_mib = 200
+timeout = 1
+loader = "firmware"
+title = "UniXNU iPadOS 27 (OPD2513)"
+tools = true
+# Phase 1: the upstream entry-probe/panic-screen caves assume empty padding after
+# the kernel entry branch. The iceland build places the low exception vectors right
+# after __start (LowResetVectorEnd), so the caves are occupied code. Panic
+# visibility instead comes from iceland-early-panic-diag.patch (opd2513_ufs_early_panic
+# rawdump log, the device-verified iceland path). Re-enable only after reserving entry
+# padding in the kernel link layout.
+panic_screen = false
+# The macOS text_fixups (dyld_shared_cache_arm64e.03 QuartzCore patches) are removed:
+# they target the 26C5035r dyld cache and have no 24A446 counterparts yet.
+# Dual-policy root policies packed by build-iceland-source-storage.py (OS + SystemOS).
+root_policies = "{tree}/build/iceland-source-storage/root-policies.bin"
+skip_setup_tool = "scripts/seed-data-skip-setup.py"
+kernel_args = [
+  "-v",
+  "serial=3",
+  "debug=0x14e",
+  "timebase-hz=24000000",
+  "timebase-user=1",
+  "kt_fixed_zones=120",
+  "-no_slto_panic",
+  "use_contiguous_hint=0",
+  "interrupt-masked-debug-mode=0",
+  "sched_preemption_disable_debug_mode=0",
+  "opd2513-panic-reboot=1",
+  "native-source-storage=1",
+  "native-ufs-root=1",
+  "data-persist=2",
+  "offline-legacy-register=1",
+  "offline-legacy-gop=1",
+  "offline-legacy-unit-scale=2",
+  "offline-legacy-pm=1",
+  "offline-legacy-validate=1",
+  "offline-legacy-transfer=1",
+  "offline-legacy-cpu-present=1",
+  "offline-legacy-phase=4",
+  "offline-key-events=1",
+  "aks=1",
+  "aks-sls=3",
+  "smp=1",
+  "armcpu-spi-ipi=1",
+  "armcpu-self-ipi=1",
+]
+
+[payload.adt]
+# iPad17,3 identity from the ipados-27.0.1-24A446 profile (chip_id 33090, board-id 12).
+chip_id = "33090"
+unique_chip_id = "required"
+owned_memory_size = "0x180000000"
+owned_memory_excluded_ranges = 64
+loader_inputs = true
+owned_memory_outside_ranges = 64
+# Fixed Low-DDR DMA arenas used by board drivers (must NOT be adopted by XNU VM)
+owned_memory_outside_reserved = [
+  "0xac000000:0x00100000", # IcelandAudioProbe kLowDmaPa (64 KiB 32-bit DMA)
+  "0xb0000000:0x08000000", # IcelandWifiRuntime kWifiDmaPa (128 MiB Peach DMA arena)
+]
+packed_data_ramdisk = true
+persistent_data = true
+
+[payload.runtime]
+tool = "scripts/build-boot-runtime.py"
+target = "ios27"
+build = "24A446"
+data_gib = 128
+skip_setup = true
+# apfs-boot-shim=1 removed for Phase 1 (native-ufs-root=1 path), so the owner
+# apfs_boot_util addon is not built (macOS-only, docs/reference/configuration.md).
+boot_shims = false
+trust_components = ["StaticTrustCache", "Cryptex1,SystemTrustCache", "Cryptex1,AppTrustCache"]
+
+[package]
+unixnu = "../UniXNU"
+
+[package.defconfig]
+"ipados-27.0.1-24A446" = "iceland_ipados27_4k_defconfig"
+
+# Phase M1: OPD2513 boot transport (porting.toml packaging area: bootimg v4,
+# page_size 4096, fastboot max-download-size 768 MiB, embedded ICELANDESP FAT32).
+# The appended device tree is the stock 16GB FDT extracted from this unit
+# (scripts/extract-opd2513-uefi-inputs.sh installs it as the uefi-iceland FdtBlob);
+# its path is machine-local, so it is supplied via unixnu.local.toml `dtb` or
+# --dtb, not committed here. XNU consumes the separately generated ADT.
+[bootimg.image]
+header_version = 4
+embed_ramdisk_in_kernel = true
+ramdisk_compression = "uefi-chunks"
+# 205 MiB: the 200 MiB ICELANDESP FAT plus UNXNFAT1 chunk headers (bring-up limit).
+ramdisk_max_bytes = 214958080
+# 256 MiB: FD + BootShim + encoded payload + FDT stays far below the 768 MiB
+# fastboot download limit (bring-up limit).
+max_image_bytes = 268435456
+
+# The 24A446 profile's prelink-regression policy is calibrated against the full reference
+# build (44 roots, legacy-display stack linked, complete peripheral modules; a curated
+# 27-stub baseline). The Phase-1 minimal tree strips touch/usb/audio/wifi/bt/power/acm/dp/
+# video/camera/eth/SoftGpu (PLAN 4.4) and defers IOHIDDevice ABI rebinding to Phase 2
+# (PLAN 5.2), so it intrinsically stubs 302 sites beyond that baseline and lacks the
+# IOHIDDevice::handleOpen branch. The policy cannot be satisfied without re-adding the
+# stripped modules, so this board removes it for the 24A446 profile (vermeer precedent).
+# The stub situation stays visible in kernel/kernel.json, the diagnostic record
+# emit_prelink writes beside the promoted kernel. Revisit when Phase 2 restores the input
+# stack and the tree approaches the reference build.
+["os_overrides"."ipados-27.0.1-24A446"]
+"remove" = ["kernel.prelink.regression_policy"]

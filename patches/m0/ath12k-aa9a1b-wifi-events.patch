@@ -1,0 +1,40 @@
+diff --git a/package/wifi/IcelandWifiNet.cpp b/package/wifi/IcelandWifiNet.cpp
+index 06bcd5c..d1d040f 100644
+--- a/package/wifi/IcelandWifiNet.cpp
++++ b/package/wifi/IcelandWifiNet.cpp
+@@ -499,7 +499,7 @@ void on_rx_packet(void *context, size_t length, nw_packet_reader reader) {
+ }
+ int flat_read(void *context, size_t offset, void *destination, size_t length) { memcpy(destination, static_cast<uint8_t *>(context) + offset, length); return 0; }
+ void on_rx(const uint8_t *eth, size_t length) { on_rx_packet(const_cast<uint8_t *>(eth), length, flat_read); }
+-const struct nw_wifi_events gEvents = { on_scan_done, on_connect_done, on_link_lost, on_rx, flush_rx, on_rx_packet, on_link_update };
++const struct nw_wifi_events gEvents = { on_scan_done, on_connect_done, on_link_lost, on_rx, flush_rx, on_rx_packet, on_link_update, nullptr };
+ 
+ // ---- the interface ----
+ int mbuf_read(void *context, size_t offset, void *destination, size_t length) { return mbuf_copydata(static_cast<mbuf_t>(context), offset, length, destination); }
+@@ -749,10 +749,10 @@ int apple80211(bool set, apple80211req &rq) {
+         // Names the networks (WifiScan.h): what airportd sends for a saved network it counts as hidden. The names stay in out.raw,
+         // behind the channels read.
+         const uint32_t copied = SHENG_WIFI_SCAN_MULTIPLE_CHANNELS + SHENG_WIFI_SCAN_CHANNELS_READ * SHENG_WIFI_SCAN_CHANNEL_ENTRY;
+-        static_assert(0x600 >= SHENG_WIFI_SCAN_MULTIPLE_CHANNELS + SHENG_WIFI_SCAN_CHANNELS_READ * SHENG_WIFI_SCAN_CHANNEL_ENTRY &&
+-                      0x600 + sizeof(sheng_wifi_scan_multiple) <= sizeof(Out), "parsed names fit behind the request");
++        static_assert(0x900 >= SHENG_WIFI_SCAN_MULTIPLE_CHANNELS + SHENG_WIFI_SCAN_CHANNELS_READ * SHENG_WIFI_SCAN_CHANNEL_ENTRY &&
++                      0x900 + sizeof(sheng_wifi_scan_multiple) <= sizeof(Out), "parsed names fit behind the request");
+         if (copy_in(rq, out.raw, copied)) return EFAULT;
+-        sheng_wifi_scan_multiple *names = reinterpret_cast<sheng_wifi_scan_multiple *>(out.raw + 0x600);
++        sheng_wifi_scan_multiple *names = reinterpret_cast<sheng_wifi_scan_multiple *>(out.raw + 0x900);
+         const uint32_t held = rq.req_len < copied ? rq.req_len : copied;
+         const int bad = sheng_wifi_scan_multiple_parse(out.raw, held, names);
+         if (!bad) frequencies = sheng_wifi_scan_frequencies(out.raw, held, SHENG_WIFI_SCAN_MULTIPLE_CHANNEL_COUNT, SHENG_WIFI_SCAN_MULTIPLE_CHANNELS, mhz);
+diff --git a/package/wifi/IcelandWifiRuntime.cpp b/package/wifi/IcelandWifiRuntime.cpp
+index 58158a5..a95447a 100644
+--- a/package/wifi/IcelandWifiRuntime.cpp
++++ b/package/wifi/IcelandWifiRuntime.cpp
+@@ -423,7 +423,7 @@ void wifiWorker(void *arg, wait_result_t) {
+         pNowNs, pBootNs, pBusyDelayUs, _disable_preemption, _enable_preemption
+     };
+     static const struct nw_wifi_events ev = {
+-        onScanDone, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr
++        onScanDone, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr
+     };
+     nw_wifi_set_platform(&plat);
+     nw_wifi_set_events(&ev);

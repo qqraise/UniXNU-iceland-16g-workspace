@@ -2,8 +2,10 @@
 set -euo pipefail
 
 WS_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+export PATH="/opt/homebrew/bin:$PATH"
 GPU_DIR="${ICELAND_GPU_FW_DIR:-$WS_ROOT/inputs/gpu-fw}"
 TOUCH_FW="$WS_ROOT/inputs/touch-fw/FW_NT36536_HUAXING.img"
+VIDEO_DIR="${ICELAND_VIDEO_FW_DIR:-$WS_ROOT/inputs/video-fw}"
 UEFI_BIN="$WS_ROOT/checkouts/uefi-iceland/Binaries/iceland"
 MEMMAP="$WS_ROOT/checkouts/uefi-iceland/Platforms/OnePlus/icelandPkg/Library/MemoryMapLib/MemoryMapLib.c"
 
@@ -38,12 +40,60 @@ check_sha "$GPU_DIR/gen80200_zap.mbn" "36ed0f27e04909bc961286041ae918fbf9f81e7d8
 
 echo ""
 echo "=== 2. Touch Firmware (odm:/firmware/tp/25926/) ==="
-if [ -f "$TOUCH_FW" ]; then
-  echo "  [OK]      FW_NT36536_HUAXING.img ($(stat -f%z "$TOUCH_FW") bytes)"
-  ok=$((ok + 1))
-else
+TOUCH_MIN_BYTES="${ICELAND_TOUCH_FW_MIN_BYTES:-65536}"
+TOUCH_EXPECTED_SHA="${ICELAND_TOUCH_FW_SHA256:-}"
+if [ ! -f "$TOUCH_FW" ]; then
   echo "  [MISSING] FW_NT36536_HUAXING.img -> $TOUCH_FW"
   miss=$((miss + 1))
+else
+  touch_size="$(stat -f%z "$TOUCH_FW")"
+  if [ "$touch_size" -lt "$TOUCH_MIN_BYTES" ]; then
+    echo "  [PLACEHOLDER] FW_NT36536_HUAXING.img is only $touch_size bytes (expected real NT36536 firmware >= $TOUCH_MIN_BYTES bytes)"
+    miss=$((miss + 1))
+  else
+    touch_nonzero="$(LC_ALL=C tr -d '\000' < "$TOUCH_FW" | wc -c | tr -d ' ')"
+    if [ "$touch_nonzero" -eq 0 ]; then
+      echo "  [PLACEHOLDER] FW_NT36536_HUAXING.img is all 0x00 bytes ($touch_size bytes)"
+      miss=$((miss + 1))
+    elif [ -n "$TOUCH_EXPECTED_SHA" ]; then
+      touch_actual="$(shasum -a 256 "$TOUCH_FW" | awk '{print $1}')"
+      if [ "$touch_actual" = "$TOUCH_EXPECTED_SHA" ]; then
+        echo "  [OK]      FW_NT36536_HUAXING.img ($touch_size bytes, SHA-256 verified)"
+        ok=$((ok + 1))
+      else
+        echo "  [MISMATCH] FW_NT36536_HUAXING.img"
+        echo "             got : $touch_actual"
+        echo "             want: $TOUCH_EXPECTED_SHA"
+        miss=$((miss + 1))
+      fi
+    else
+      echo "  [OK]      FW_NT36536_HUAXING.img ($touch_size bytes, non-zero and >= $TOUCH_MIN_BYTES bytes; set ICELAND_TOUCH_FW_SHA256 to pin exact SHA-256)"
+      ok=$((ok + 1))
+    fi
+  fi
+fi
+
+echo ""
+echo "=== 2b. Iris VPU 4.0 Firmware (vendor:/firmware/vpu40_2v.mbn) ==="
+VIDEO_FW="$VIDEO_DIR/vpu40_2v.mbn"
+if [ ! -f "$VIDEO_FW" ]; then
+  echo "  [MISSING] vpu40_2v.mbn -> $VIDEO_FW (needed by icevideo=1 / VideoToolbox)"
+  miss=$((miss + 1))
+else
+  video_size="$(stat -f%z "$VIDEO_FW")"
+  video_magic="$(head -c 6 "$VIDEO_FW" | od -An -tx1 | tr -d ' \n')"
+  if [ "$video_size" -lt 65536 ] || [ "$video_size" -gt 8388608 ] || [ "$video_magic" != "7f454c460101" ]; then
+    echo "  [INVALID] vpu40_2v.mbn size=$video_size magic=$video_magic (expect 32-bit ELF 64KiB..8MiB)"
+    miss=$((miss + 1))
+  elif [ -n "${ICELAND_VIDEO_FW_SHA256:-}" ] && \
+       [ "$(shasum -a 256 "$VIDEO_FW" | awk '{print $1}')" != "$ICELAND_VIDEO_FW_SHA256" ]; then
+    echo "  [MISMATCH] vpu40_2v.mbn SHA-256 differs from ICELAND_VIDEO_FW_SHA256"
+    miss=$((miss + 1))
+  else
+    video_sha="$(shasum -a 256 "$VIDEO_FW" | awk '{print $1}')"
+    echo "  [OK]      vpu40_2v.mbn ($video_size bytes, sha256 ${video_sha:0:16}...)"
+    ok=$((ok + 1))
+  fi
 fi
 
 echo ""
@@ -60,13 +110,29 @@ fi
 echo ""
 echo "=== 4. UEFI 16GB MemoryMap Check ==="
 if [ -f "$MEMMAP" ]; then
-  if grep -q "iceland 12GB: was 16GB-only" "$MEMMAP"; then
+  if grep -q '"DXE_Heap".*0xB00F0000.*0x131A0000' "$MEMMAP"; then
+    echo "  [OK]      MemoryMapLib.c uses 16GB DXE_Heap (0xB00F0000, 0x131A0000)"
+  elif grep -q "iceland 12GB: was 16GB-only" "$MEMMAP"; then
     echo "  [WARN]    MemoryMapLib.c still uses KMUIPRO 12GB DXE_Heap (0x8C0000000). See docs/uefi-16gb-notes.md!"
   else
-    echo "  [OK]      MemoryMapLib.c customized from 12GB default"
+    echo "  [WARN]    MemoryMapLib.c DXE_Heap is not the expected 16GB layout (0xB00F0000, 0x131A0000)"
   fi
 else
   echo "  [MISSING] $MEMMAP (run ./scripts/setup-workspace.sh first)"
+fi
+
+echo ""
+echo "=== 5. UEFI FdtBlob 16GB DTB Check (rejects the KMUIPRO 12GB capture) ==="
+FDTBLOB="$WS_ROOT/checkouts/uefi-iceland/Platforms/OnePlus/icelandPkg/FdtBlob/oneplus-iceland.dtb"
+if [ ! -f "$FDTBLOB" ]; then
+  echo "  [MISSING] $FDTBLOB (run ./scripts/setup-workspace.sh first)"
+  miss=$((miss + 1))
+elif python3 "$WS_ROOT/scripts/checks/check-uefi-text.py" --dtb "$FDTBLOB"; then
+  ok=$((ok + 1))
+else
+  echo "  [12GB/INVALID] Replace it with your own 16GB OPD2513 FDT:"
+  echo "               ./scripts/extract-opd2513-uefi-inputs.sh --adb   (or --fdt/--vendor-boot)"
+  miss=$((miss + 1))
 fi
 
 echo ""

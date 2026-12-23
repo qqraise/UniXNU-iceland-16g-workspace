@@ -1,0 +1,25 @@
+--- a/package/build-iceland-legacy-display.py
++++ b/package/build-iceland-legacy-display.py
+@@ -575,8 +575,12 @@
+         (ionet_include / 'network').symlink_to(ionet)
+     eth_src = pkg / 'ShengEthernet.cpp'
+     eth_obj = eth_out / 'ShengEthernet.o'
++    sheng_pkg = pkg.parents[2] / 'checkouts/UniXNU-sheng/package'
++    require((sheng_pkg / 'WifiAwdlIoucRing.h').is_file(),
++            'sheng package missing WifiAwdlIoucRing.h (needed by M3 awdl0 ShengEthernet)')
+     compile_cpp(eth_src, eth_obj, (
+         '-I', str(eth_out / 'include'),
++        '-I', str(sheng_pkg),
+         f'-DSHENG_ETHERNET_CONTROLLER_SIZE={eth_abi["instance_size"]}',
+         f'-DSHENG_ETHERNET_INTERFACE_SIZE={eth_abi["interface_instance_size"]}',
+     ))
+@@ -744,7 +748,8 @@
+         gop_dir / 'NativeScanReturn.h', gop_dir / 'NativeSnapshotPin.h', gop_dir / 'NativeTimedPresent.h',
+         probe_src, abi_path, pkg / 'KeyStoreProbe.cpp', aks_src,
+         aes_src, aes_dir / 'OriginalAESABI.h', pkg / 'SoftwareAesProbe.cpp', aes_abi_path,
+-        eth_src, eth_abi_path, soft_gpu_src,
++        eth_src, eth_abi_path, sheng_pkg / 'WifiAwdl.cpp', sheng_pkg / 'WifiAwdlCore.h',
++        sheng_pkg / 'WifiAwdlIoucRing.h', sheng_pkg / 'WifiLink.h', soft_gpu_src,
+     ]
+ 
+     def rel(p: Path) -> str:

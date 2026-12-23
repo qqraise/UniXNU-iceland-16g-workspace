@@ -1,0 +1,775 @@
+--- a/pexpert/arm/pe_kprintf.c
++++ b/pexpert/arm/pe_kprintf.c
+@@ -220,6 +220,14 @@
+ #define OPD_UFSHC_SIZE        0x3000UL
+ #define OPD_DMA_PHYS_BASE     0x82900000UL
+ #define OPD_DMA_PHYS_SIZE     0x20000UL
++/* Phase M4: optional 4 MiB 32-bit DMA arena supplied by IcelandSourceStorage. */
++#define OPD_Q31_TAGS          31U
++#define OPD_Q31_UCD_OFF       0x20000UL
++#define OPD_Q31_UCD_STRIDE    0x800UL
++#define OPD_Q31_DATA_OFF      0x30000UL
++#define OPD_Q31_DATA_STRIDE   (OPD_MAX_XFER_SECS * OPD_SECTOR_SIZE)
++#define OPD_TRIM_LIST         24U
++#define OPD_TRIM_MOST         8192U
+ #define OPD_DMA_UTRL_OFF      0x00000UL
+ #define OPD_DMA_UCD_OFF       0x01000UL
+ #define OPD_DMA_DATA_OFF      0x02000UL  /* 120 KiB available (30 sectors) */
+@@ -279,6 +287,10 @@
+ static char opd_ufs_info[128];
+ static vm_offset_t opd_ufshc = 0;
+ static vm_offset_t opd_dma_va = 0;
++static uint64_t opd_dma_phys_base = OPD_DMA_PHYS_BASE;
++static uint64_t opd_dma_size = OPD_DMA_PHYS_SIZE;
++static volatile uint32_t opd_ufs_reset_total = 0;
++static volatile uint32_t opd_ufs_wb_active = 0;
+ static vm_offset_t opd_guard_va = 0;
+ static uint64_t opd_guard_hb = 0;
+ static bool opd_guard_disarmed = false;
+@@ -474,7 +486,7 @@
+ 		opd_ufshc = ml_io_map(OPD_UFSHC_PHYS, OPD_UFSHC_SIZE);
+ 	}
+ 	if (opd_dma_va == 0) {
+-		opd_dma_va = ml_io_map(OPD_DMA_PHYS_BASE, OPD_DMA_PHYS_SIZE);
++		opd_dma_va = ml_io_map(opd_dma_phys_base, (vm_size_t)opd_dma_size);
+ 	}
+ 	if (opd_guard_va == 0) {
+ 		opd_guard_va = ml_io_map(0x82921000UL, 0x1000UL);
+@@ -606,13 +618,34 @@
+ 	return false;
+ }
+ 
++static bool opd_trim_lba_allowed(uint64_t lba, uint32_t cnt);
++
+ static int
+ opd_ufs_scsi(uint8_t lun, const uint8_t *cdb, size_t cdb_len, uint32_t dir, uint32_t dma_off, uint32_t data_len)
+ {
+ 	if (dir == 1) {
+-		if (cdb_len < 10 || cdb[0] != 0x2A) {
++		if (cdb_len < 10) {
+ 			return -1;
+ 		}
++		if (cdb[0] == 0x42) {
++			/* Phase M4: SCSI UNMAP (TRIM) with one 24-byte block descriptor,
++			 * bounded strictly inside the Data store write window. */
++			uint8_t list[OPD_TRIM_LIST];
++			if (lun != 0 || data_len != OPD_TRIM_LIST) {
++				return -1;
++			}
++			opd_io_copy_from(list, (const volatile uint8_t *)(opd_dma_va + dma_off), OPD_TRIM_LIST);
++			if (list[1] != (OPD_TRIM_LIST - 2) || list[3] != 16) {
++				return -2;
++			}
++			uint64_t tlba = ((uint64_t)opd_be32(list + 8) << 32) | opd_be32(list + 12);
++			uint32_t tcnt = opd_be32(list + 16);
++			if (!opd_trim_lba_allowed(tlba, tcnt)) {
++				return -2;
++			}
++		} else if (cdb[0] != 0x2A) {
++			return -1;
++		} else {
+ 		uint32_t wlba = opd_be32(cdb + 2);
+ 		uint16_t wcnt = (uint16_t)(((uint16_t)cdb[7] << 8) | cdb[8]);
+ 		if (data_len != (uint32_t)wcnt * OPD_SECTOR_SIZE) {
+@@ -631,6 +664,7 @@
+ 		} else {
+ 			return -1;
+ 		}
++		}
+ 	}
+ 	if (opd_rd(OPD_REG_UTRLDBR) & 1U) {
+ 		for (unsigned w = 0; w < 5000 && (opd_rd(OPD_REG_UTRLDBR) & 1U); w++) {
+@@ -661,7 +695,7 @@
+ 		uint32_t rem = data_len, off = 0;
+ 		while (rem > 0 && prdt_cnt < 64U) {
+ 			uint32_t chunk = rem > OPD_SECTOR_SIZE ? OPD_SECTOR_SIZE : rem;
+-			uint64_t pa = OPD_DMA_PHYS_BASE + dma_off + off;
++			uint64_t pa = opd_dma_phys_base + dma_off + off;
+ 			prdt[prdt_cnt * 4 + 0] = (uint32_t)(pa & 0xFFFFFFFFULL);
+ 			prdt[prdt_cnt * 4 + 1] = (uint32_t)(pa >> 32);
+ 			prdt[prdt_cnt * 4 + 2] = 0;
+@@ -672,7 +706,7 @@
+ 		}
+ 	}
+ 
+-	uint64_t ucd_pa = OPD_DMA_PHYS_BASE + OPD_DMA_UCD_OFF;
++	uint64_t ucd_pa = opd_dma_phys_base + OPD_DMA_UCD_OFF;
+ 	utrd[0] = (1U << 28) | (dir << 25) | (1U << 24);
+ 	utrd[2] = 0x0FU;
+ 	utrd[4] = (uint32_t)(ucd_pa & 0xFFFFFFFFULL);
+@@ -726,7 +760,7 @@
+ 		return false;
+ 	}
+ 
+-	uint64_t utrl_pa = OPD_DMA_PHYS_BASE + OPD_DMA_UTRL_OFF;
++	uint64_t utrl_pa = opd_dma_phys_base + OPD_DMA_UTRL_OFF;
+ 	uint64_t cur_ba = ((uint64_t)opd_rd(OPD_REG_UTRLBAU) << 32) | opd_rd(OPD_REG_UTRLBA);
+ 	if (!opd_utrl_configured || cur_ba != utrl_pa || !(opd_rd(OPD_REG_UTRLRSR) & 1U)) {
+ 		if (opd_rd(OPD_REG_UTRLRSR) & 1U) {
+@@ -764,6 +798,8 @@
+ 	return true;
+ }
+ 
++static int opd_ufs_host_reset_locked(void);
++
+ static int
+ opd_ufs_read10(uint64_t lba, uint32_t cnt, void *dst)
+ {
+@@ -780,6 +816,9 @@
+ 			r = opd_ufs_scsi(0, cdb, 10, 2, OPD_DMA_DATA_OFF, cnt * OPD_SECTOR_SIZE);
+ 		}
+ 	}
++	if (r != 0 && opd_ufs_host_reset_locked() == 0) {
++		r = opd_ufs_scsi(0, cdb, 10, 2, OPD_DMA_DATA_OFF, cnt * OPD_SECTOR_SIZE);
++	}
+ 	if (r == 0) {
+ 		opd_io_copy_from(dst, (const volatile uint8_t *)(opd_dma_va + OPD_DMA_DATA_OFF), cnt * OPD_SECTOR_SIZE);
+ 	}
+@@ -807,6 +846,10 @@
+ 			r = opd_ufs_scsi(0, cdb, 10, 1, OPD_DMA_DATA_OFF, cnt * OPD_SECTOR_SIZE);
+ 		}
+ 	}
++	if (r != 0 && opd_ufs_host_reset_locked() == 0) {
++		opd_io_copy_to((volatile uint8_t *)(opd_dma_va + OPD_DMA_DATA_OFF), src, cnt * OPD_SECTOR_SIZE);
++		r = opd_ufs_scsi(0, cdb, 10, 1, OPD_DMA_DATA_OFF, cnt * OPD_SECTOR_SIZE);
++	}
+ 	return r;
+ }
+ 
+@@ -901,8 +944,572 @@
+ 		opd_unixnu_verified = true;
+ 	}
+ 	return opd_gpt_verified;
++}
++
++/* --- Phase M4: UFS 4.1 WriteBooster, TRIM (UNMAP), host reset requeue and 31-tag queue --- */
++static int opd_ufs_q31_on = -1;
++static int opd_ufs_trim_on = -1;
++static int opd_ufs_trim_logged = 0;
++
++static bool
++opd_trim_lba_allowed(uint64_t lba, uint32_t cnt)
++{
++	if (!opd_unixnu_verified || opd_unixnu_data_min_lba == 0 || cnt == 0) {
++		return false;
++	}
++	if (lba < opd_unixnu_data_min_lba || lba > opd_unixnu_last_lba) {
++		return false;
++	}
++	return (uint64_t)cnt <= (opd_unixnu_last_lba + 1ULL) - lba;
++}
++
++static int
++opd_ufs_q31_enabled(void)
++{
++	if (opd_ufs_q31_on < 0) {
++		uint32_t want = 1;
++		(void)PE_parse_boot_argn("iceufs_q31", &want, sizeof(want));
++		opd_ufs_q31_on = want ? 1 : 0;
++	}
++	return opd_ufs_q31_on;
++}
++
++/* Called by IcelandSourceStorage.cpp with a 4 MiB physically-contiguous 32-bit
++ * DMA arena.  Falls back to the 128 KiB legacy arena when never called. */
++void
++opd_ufs_set_dma_arena(uint64_t phys, uint64_t size)
++{
++	if (phys == 0 || size < (4ULL * 1024ULL * 1024ULL) || phys + size > 0x100000000ULL) {
++		return;
++	}
++	opd_hw_acquire(false);
++	if (!opd_ufs_ensure_mapped() || opd_rd(OPD_REG_UTRLDBR) != 0) {
++		opd_hw_release();
++		return;
++	}
++	vm_offset_t va = ml_io_map((vm_offset_t)phys, (vm_size_t)size);
++	if (va != 0) {
++		opd_dma_phys_base = phys;
++		opd_dma_size = size;
++		opd_dma_va = va;
++		opd_utrl_configured = false;
++	}
++	opd_hw_release();
++}
++
++uint32_t
++opd_ufs_reset_count(void)
++{
++	return opd_ufs_reset_total;
++}
++
++uint32_t
++opd_ufs_wb_enabled(void)
++{
++	return opd_ufs_wb_active;
++}
++
++static bool
++opd_ufs_uic_cmd_locked(uint32_t cmd, uint32_t arg1, uint32_t arg3)
++{
++	uint32_t is;
++	if (!(opd_rd(OPD_REG_HCS) & OPD_HCS_UCRDY)) {
++		return false;
++	}
++	is = opd_rd(OPD_REG_IS);
++	if (is & OPD_IS_UCCS) {
++		opd_wr(OPD_REG_IS, OPD_IS_UCCS);
++	}
++	opd_wr(OPD_REG_UCMDARG1, arg1);
++	opd_wr(OPD_REG_UCMDARG2, 0U);
++	opd_wr(OPD_REG_UCMDARG3, arg3);
++	__asm__ volatile("dsb sy" ::: "memory");
++	opd_wr(OPD_REG_UICCMD, cmd);
++	for (unsigned i = 0; i < 5000; i++) {
++		is = opd_rd(OPD_REG_IS);
++		if (is & OPD_IS_UCCS) {
++			opd_wr(OPD_REG_IS, is & (OPD_IS_UCCS | OPD_IS_UHXS | (1U << 6)));
++			/* UCMDARG2[7:0] holds the UIC command result code; 0 = success. */
++			return (opd_rd(OPD_REG_UCMDARG2) & 0xFFU) == 0U;
++		}
++		opd_udelay(100);
++	}
++	return false;
++}
++
++/* HCE=0->1 resets the UniPro link (JESD223 7.1.1): HCS.DP stays 0 until an
++ * explicit DME_LINKSTARTUP (UICCMD 0x16) completes successfully. */
++static bool
++opd_ufs_link_startup_locked(void)
++{
++	for (unsigned attempt = 0; attempt < 3; attempt++) {
++		if (opd_ufs_uic_cmd_locked(0x16U, 0U, 0U)) {
++			for (unsigned i = 0; i < 1000 && !(opd_rd(OPD_REG_HCS) & OPD_HCS_DP); i++) {
++				opd_udelay(100);
++			}
++			if (opd_rd(OPD_REG_HCS) & OPD_HCS_DP) {
++				return true;
++			}
++		}
++	}
++	return false;
++}
++
++static int
++opd_ufs_host_reset_locked(void)
++{
++	uint32_t enable = 1;
++	uint8_t tur[6] = {0};
++
++	(void)PE_parse_boot_argn("iceufs_reset", &enable, sizeof(enable));
++	if (enable == 0) {
++		return -1;
++	}
++	/* Tier 1 (non-destructive): clear stuck UTRL doorbell, wake link,
++	 * reconfigure the request list and issue TEST UNIT READY. */
++	uint32_t stuck = opd_rd(OPD_REG_UTRLDBR);
++	if (stuck != 0) {
++		opd_wr(OPD_REG_UTRLDBR + 4U, ~stuck);   /* UTRLCLR */
++		for (unsigned i = 0; i < 2000 && opd_rd(OPD_REG_UTRLDBR) != 0; i++) {
++			opd_udelay(10);
++		}
++	}
++	opd_utrl_configured = false;
++	if (opd_ufs_ensure_ready_locked() && opd_ufs_scsi(0, tur, 6, 0, 0, 0) == 0) {
++		opd_ufs_reset_total++;
++		printf("opd-ufs: host recovery #%u ok (doorbell clear + TUR, no HCE reset)\n",
++		       opd_ufs_reset_total);
++		return 0;
++	}
++
++	/* Tier 2 (controller reset): stop queues, HCE=0->1, DME_LINKSTARTUP,
++	 * restore UTRL, clear Unit Attention with TUR. */
++	printf("opd-ufs: escalating to HCE reset + DME_LINKSTARTUP\n");
++	opd_wr(OPD_REG_UTRLRSR, 0U);
++	for (unsigned i = 0; i < 1000 && (opd_rd(OPD_REG_UTRLRSR) & 1U); i++) {
++		opd_udelay(10);
++	}
++	opd_wr(OPD_REG_IS, 0xFFFFFFFFU);
++	opd_wr(OPD_REG_HCE, 0U);
++	for (unsigned i = 0; i < 2000 && (opd_rd(OPD_REG_HCE) & 1U); i++) {
++		opd_udelay(10);
++	}
++	opd_udelay(2000);
++	opd_wr(OPD_REG_HCE, 1U);
++	bool ready = false;
++	for (unsigned i = 0; i < 10000; i++) {
++		if ((opd_rd(OPD_REG_HCE) & 1U) && (opd_rd(OPD_REG_HCS) & OPD_HCS_UCRDY)) {
++			ready = true;
++			break;
++		}
++		opd_udelay(10);
++	}
++	if (!ready) {
++		printf("opd-ufs: host reset failed (HCE/HCS not ready)\n");
++		return -3;
++	}
++	if (!opd_ufs_link_startup_locked() || !(opd_rd(OPD_REG_HCS) & OPD_HCS_DP)) {
++		printf("opd-ufs: host reset failed (DME_LINKSTARTUP / HCS.DP)\n");
++		return -4;
++	}
++	opd_wr(OPD_REG_IS, OPD_IS_UCCS | OPD_IS_UHXS | (1U << 6) | (1U << 7) | (1U << 2));
++	opd_utrl_configured = false;
++	opd_ufs_reset_total++;
++	if (!opd_ufs_ensure_ready_locked()) {
++		printf("opd-ufs: host reset %u failed (re-init)\n", opd_ufs_reset_total);
++		return -5;
++	}
++	for (unsigned i = 0; i < 3; i++) {
++		bzero(tur, sizeof(tur));
++		if (opd_ufs_scsi(0, tur, 6, 0, 0, 0) == 0) {
++			printf("opd-ufs: host reset #%u ok (DME_LINKSTARTUP, requeue)\n",
++			       opd_ufs_reset_total);
++			return 0;
++		}
++	}
++	printf("opd-ufs: host reset %u failed (TUR)\n", opd_ufs_reset_total);
++	return -6;
++}
++
++/* One UFS Query Request UPIU on tag 0.  When data == NULL, *out_len receives
++ * the 32-bit query result (READ FLAG/ATTRIBUTE).  When data != NULL, up to
++ * `length` bytes of the READ DESCRIPTOR data segment are copied into data and
++ * *out_len receives the descriptor length. */
++static int
++opd_ufs_query_locked(uint8_t func, uint8_t opcode, uint8_t idn, uint8_t index,
++                     uint16_t length, uint8_t *data, uint32_t *out_len)
++{
++	if (opd_rd(OPD_REG_UTRLDBR) != 0) {
++		for (unsigned w = 0; w < 5000 && opd_rd(OPD_REG_UTRLDBR) != 0; w++) {
++			opd_udelay(10);
++		}
++		if (opd_rd(OPD_REG_UTRLDBR) != 0) {
++			return -3;
++		}
++	}
++	volatile uint32_t *utrd = (volatile uint32_t *)(opd_dma_va + OPD_DMA_UTRL_OFF);
++	volatile uint8_t *ucd = (volatile uint8_t *)(opd_dma_va + OPD_DMA_UCD_OFF);
++	opd_io_zero((volatile uint8_t *)utrd, 32);
++	opd_io_zero(ucd, 512 + 512);
++
++	uint8_t upiu[32];
++	bzero(upiu, sizeof(upiu));
++	upiu[0] = 0x16;               /* QUERY REQUEST */
++	upiu[5] = func;               /* 0x01 read, 0x81 write */
++	upiu[12] = opcode;
++	upiu[13] = idn;
++	upiu[14] = index;
++	upiu[18] = (uint8_t)(length >> 8);
++	upiu[19] = (uint8_t)length;
++	opd_io_copy_to(ucd, upiu, sizeof(upiu));
++
++	uint64_t ucd_pa = opd_dma_phys_base + OPD_DMA_UCD_OFF;
++	utrd[0] = (1U << 28) | (1U << 24);
++	utrd[2] = 0x0FU;
++	utrd[4] = (uint32_t)(ucd_pa & 0xFFFFFFFFULL);
++	utrd[5] = (uint32_t)(ucd_pa >> 32);
++	utrd[6] = ((512U / 4U) << 16) | (512U / 4U);
++	utrd[7] = ((1024U / 4U) << 16);
++	__asm__ volatile("dsb sy" ::: "memory");
++
++	opd_wr(OPD_REG_IS, OPD_IS_UTRCS);
++	opd_wr(OPD_REG_UTRLDBR, 1U);
++	bool done = false;
++	for (unsigned t = 0; t < 500; t++) {
++		if (!(opd_rd(OPD_REG_UTRLDBR) & 1U)) {
++			done = true;
++			break;
++		}
++		opd_udelay(2);
++	}
++	if (!done) {
++		for (unsigned t = 0; t < 40000; t++) {
++			if (!(opd_rd(OPD_REG_UTRLDBR) & 1U)) {
++				done = true;
++				break;
++			}
++			opd_udelay(50);
++		}
++	}
++	opd_wr(OPD_REG_IS, OPD_IS_UTRCS);
++	if (!done) {
++		return -6;
++	}
++	__asm__ volatile("dsb sy" ::: "memory");
++	uint8_t ocs = (uint8_t)(utrd[2] & 0xFFU);
++	const volatile uint8_t *rsp = ucd + 512;
++	if (ocs != 0 || rsp[0] != 0x36 || rsp[12] != opcode || rsp[13] != idn || rsp[14] != index || rsp[6] != 0) {
++		return -7;
++	}
++	if (out_len) {
++		if (data != NULL) {
++			uint32_t rlen = ((uint32_t)rsp[10] << 8) | rsp[11];
++			if (rlen > length) {
++				rlen = length;
++			}
++			for (uint32_t i = 0; i < rlen; i++) {
++				data[i] = rsp[32U + i];
++			}
++			*out_len = rlen;
++		} else {
++			*out_len = ((uint32_t)rsp[20] << 24) | ((uint32_t)rsp[21] << 16) |
++			           ((uint32_t)rsp[22] << 8) | rsp[23];
++		}
++	}
++	return 0;
++}
++
++static int
++opd_ufs_query_read_value_locked(uint8_t opcode, uint8_t idn, uint32_t *value)
++{
++	uint32_t v = 0;
++	int r = opd_ufs_query_locked(0x01, opcode, idn, 0, 0, NULL, &v);
++	if (r == 0 && value) {
++		*value = v;
++	}
++	return r;
+ }
+ 
++static int
++opd_ufs_query_set_flag_locked(uint8_t idn)
++{
++	uint32_t v = 0;
++	return opd_ufs_query_locked(0x81, 0x06, idn, 0, 0, NULL, &v);
++}
++
++static void
++opd_ufs_configure_wb_locked(void)
++{
++	uint32_t want = 1;
++	(void)PE_parse_boot_argn("native-ufs-wb", &want, sizeof(want));
++	if (want == 0) {
++		printf("opd-ufs: wb: disabled (native-ufs-wb=0)\n");
++		return;
++	}
++	uint8_t desc[128];
++	uint32_t dlen = 0;
++	bzero(desc, sizeof(desc));
++	int rc = opd_ufs_query_locked(0x01, 0x01, 0x00, 0x00, (uint16_t)sizeof(desc), desc, &dlen);
++	if (rc != 0) {
++		printf("opd-ufs: wb: supported 0 (READ DESCRIPTOR rc=%d)\n", rc);
++		return;
++	}
++	if (dlen < 0x59U) {
++		printf("opd-ufs: wb: supported 0 (descriptor %u bytes)\n", dlen);
++		return;
++	}
++	uint16_t version = ((uint16_t)desc[0x10] << 8) | desc[0x11];
++	uint32_t features = opd_be32(desc + 0x4f);
++	uint8_t preserve = desc[0x53];
++	uint8_t type = desc[0x54];
++	uint32_t units = opd_be32(desc + 0x55);
++	if (!((version >= 0x0310U || version == 0x0220U) && (features & (1U << 8)) &&
++	      type == 1U && preserve == 1U && units != 0)) {
++		printf("opd-ufs: wb: supported 0 (ver=%#x features=%#x type=%u preserve=%u units=%u)\n",
++		       version, features, type, preserve, units);
++		return;
++	}
++	uint32_t life = 0, avail = 0, current = 0;
++	if (opd_ufs_query_read_value_locked(0x03, 0x1e, &life) ||
++	    opd_ufs_query_read_value_locked(0x03, 0x1d, &avail) ||
++	    opd_ufs_query_read_value_locked(0x03, 0x1f, &current)) {
++		printf("opd-ufs: wb: supported 1, attribute read failed\n");
++		return;
++	}
++	life &= 0xffU;
++	avail &= 0xffU;
++	if (life < 1U || life >= 0x0bU || avail > 10U || current > units) {
++		printf("opd-ufs: wb: skipped (life=%u avail=%u current=%u units=%u)\n",
++		       life, avail, current, units);
++		return;
++	}
++	/* Linux ufshcd_configure_wb order: enable, flush-during-hibernate, explicit flush. */
++	static const uint8_t wb_flags[3] = { 0x0eU, 0x10U, 0x0fU };
++	uint32_t before = 0, after = 0, failed = 0;
++	for (unsigned i = 0; i < 3; i++) {
++		uint32_t flag = 0;
++		int r = opd_ufs_query_read_value_locked(0x05, wb_flags[i], &flag);
++		if (r == 0 && (flag & 1U)) {
++			before |= (1U << i);
++			after |= (1U << i);
++			continue;
++		}
++		if (opd_ufs_query_set_flag_locked(wb_flags[i]) != 0) {
++			failed++;
++			continue;
++		}
++		flag = 0;
++		if (opd_ufs_query_read_value_locked(0x05, wb_flags[i], &flag) != 0 || !(flag & 1U)) {
++			failed++;
++			continue;
++		}
++		after |= (1U << i);
++	}
++	uint32_t current_after = 0;
++	(void)opd_ufs_query_read_value_locked(0x03, 0x1f, &current_after);
++	if (failed == 0 && (after & 1U) && current_after > 0) {
++		opd_ufs_wb_active = 1;
++		printf("opd-ufs: wb: enabled=1 flags %#x->%#x size=%u units=%u avail=%u0%% life=%#x (native-ufs-wb=1)\n",
++		       before, after, current_after, units, avail, life);
++	} else {
++		opd_ufs_wb_active = 0;
++		printf("opd-ufs: wb: enabled=0 flags %#x->%#x size=%u units=%u failed=%u\n",
++		       before, after, current_after, units, failed);
++	}
++}
++
++static int
++opd_ufs_batch_locked(uint64_t abs_lba, uint32_t sectors, uint8_t *buf, bool write, bool fua)
++{
++	if (opd_dma_size < (4ULL * 1024ULL * 1024ULL) || opd_ufs_q31_enabled() == 0 || sectors < 2) {
++		return -1;
++	}
++	if (write) {
++		if (!opd_unixnu_verified || opd_unixnu_data_min_lba == 0 ||
++		    sectors > OPD_Q31_TAGS * OPD_MAX_XFER_SECS ||
++		    abs_lba < opd_unixnu_data_min_lba || abs_lba > opd_unixnu_last_lba ||
++		    (uint64_t)sectors > (opd_unixnu_last_lba + 1ULL) - abs_lba) {
++			return -1;
++		}
++	}
++	if (opd_rd(OPD_REG_UTRLDBR) != 0) {
++		return -1;
++	}
++	uint32_t nchunks = (sectors + OPD_MAX_XFER_SECS - 1U) / OPD_MAX_XFER_SECS;
++	if (nchunks > OPD_Q31_TAGS) {
++		nchunks = OPD_Q31_TAGS;
++	}
++	uint32_t base = sectors / nchunks;
++	uint32_t rem = sectors % nchunks;
++	uint32_t src_off = 0;
++	for (uint32_t i = 0; i < nchunks; i++) {
++		uint32_t cnt = base + (i < rem ? 1U : 0U);
++		if (cnt == 0 || cnt > OPD_MAX_XFER_SECS) {
++			return -1;
++		}
++		uint64_t lba = abs_lba + src_off;
++		if (write && !opd_write_lba_allowed(lba, cnt)) {
++			return -1;
++		}
++		uint64_t ucd_off = OPD_Q31_UCD_OFF + (uint64_t)i * OPD_Q31_UCD_STRIDE;
++		uint64_t data_off = OPD_Q31_DATA_OFF + (uint64_t)i * OPD_Q31_DATA_STRIDE;
++		volatile uint8_t *ucd = (volatile uint8_t *)(opd_dma_va + ucd_off);
++		volatile uint8_t *data_va = (volatile uint8_t *)(opd_dma_va + data_off);
++		opd_io_zero(ucd, 512 + 512);
++
++		uint8_t upiu[32];
++		bzero(upiu, sizeof(upiu));
++		upiu[0] = 0x01;
++		upiu[1] = write ? 0x20 : 0x40;
++		upiu[2] = 0x00;               /* LUN 0 */
++		upiu[3] = (uint8_t)i;         /* unique Task Tag 0..30 (JESD220) */
++		opd_put_be32(upiu + 12, cnt * OPD_SECTOR_SIZE);
++		uint8_t *cdb = upiu + 16;
++		cdb[0] = write ? 0x2A : 0x28;
++		cdb[1] = (write && fua) ? 0x08 : 0x00;
++		opd_put_be32(cdb + 2, (uint32_t)lba);
++		cdb[7] = (uint8_t)(cnt >> 8);
++		cdb[8] = (uint8_t)(cnt & 0xFF);
++		opd_io_copy_to(ucd, upiu, sizeof(upiu));
++
++		volatile uint32_t *prdt = (volatile uint32_t *)(ucd + 1024);
++		uint32_t data_len = cnt * OPD_SECTOR_SIZE;
++		uint32_t prdt_cnt = 0;
++		uint32_t off = 0;
++		while (off < data_len && prdt_cnt < 64U) {
++			uint32_t chunk = data_len - off > OPD_SECTOR_SIZE ? OPD_SECTOR_SIZE : data_len - off;
++			uint64_t pa = opd_dma_phys_base + data_off + off;
++			prdt[prdt_cnt * 4U + 0U] = (uint32_t)(pa & 0xFFFFFFFFULL);
++			prdt[prdt_cnt * 4U + 1U] = (uint32_t)(pa >> 32);
++			prdt[prdt_cnt * 4U + 2U] = 0U;
++			prdt[prdt_cnt * 4U + 3U] = chunk - 1U;
++			off += chunk;
++			prdt_cnt++;
++		}
++		if (write) {
++			opd_io_copy_to(data_va, buf + (size_t)src_off * OPD_SECTOR_SIZE, data_len);
++		}
++
++		volatile uint32_t *utrd = (volatile uint32_t *)(opd_dma_va + (uint64_t)i * 32ULL);
++		opd_io_zero((volatile uint8_t *)utrd, 32);
++		uint64_t ucd_pa = opd_dma_phys_base + ucd_off;
++		utrd[0] = (1U << 28) | ((write ? 1U : 2U) << 25) | (1U << 24);
++		utrd[2] = 0x0FU;
++		utrd[4] = (uint32_t)(ucd_pa & 0xFFFFFFFFULL);
++		utrd[5] = (uint32_t)(ucd_pa >> 32);
++		utrd[6] = ((512U / 4U) << 16) | (512U / 4U);
++		utrd[7] = ((1024U / 4U) << 16) | (prdt_cnt & 0xFFFFU);
++		src_off += cnt;
++	}
++	__asm__ volatile("dsb sy" ::: "memory");
++	opd_wr(OPD_REG_IS, OPD_IS_UTRCS);
++	uint32_t mask = nchunks >= 32U ? 0xFFFFFFFFU : ((1U << nchunks) - 1U);
++	opd_wr(OPD_REG_UTRLDBR, mask);
++	bool done = false;
++	for (unsigned t = 0; t < 1000; t++) {
++		if ((opd_rd(OPD_REG_UTRLDBR) & mask) == 0) {
++			done = true;
++			break;
++		}
++		opd_udelay(2);
++	}
++	if (!done) {
++		for (unsigned t = 0; t < 80000; t++) {
++			if ((opd_rd(OPD_REG_UTRLDBR) & mask) == 0) {
++				done = true;
++				break;
++			}
++			opd_udelay(50);
++		}
++	}
++	opd_wr(OPD_REG_IS, OPD_IS_UTRCS);
++	if (!done) {
++		return -6;
++	}
++	__asm__ volatile("dsb sy" ::: "memory");
++	for (uint32_t i = 0; i < nchunks; i++) {
++		volatile uint32_t *utrd = (volatile uint32_t *)(opd_dma_va + (uint64_t)i * 32ULL);
++		volatile uint8_t *ucd = (volatile uint8_t *)(opd_dma_va + OPD_Q31_UCD_OFF + (uint64_t)i * OPD_Q31_UCD_STRIDE);
++		uint8_t ocs = (uint8_t)(utrd[2] & 0xFFU);
++		if (ocs != 0 || ucd[512 + 3] != (uint8_t)i || ucd[512 + 6] != 0 || ucd[512 + 7] != 0) {
++			return -7;
++		}
++	}
++	if (!write) {
++		src_off = 0;
++		for (uint32_t i = 0; i < nchunks; i++) {
++			uint32_t cnt = base + (i < rem ? 1U : 0U);
++			uint64_t data_off = OPD_Q31_DATA_OFF + (uint64_t)i * OPD_Q31_DATA_STRIDE;
++			opd_io_copy_from(buf + (size_t)src_off * OPD_SECTOR_SIZE,
++			                 (const volatile uint8_t *)(opd_dma_va + data_off), cnt * OPD_SECTOR_SIZE);
++			src_off += cnt;
++		}
++	}
++	return 0;
++}
++
++int
++opd_ufs_unixnu_trim(uint64_t rel_lba, uint32_t sectors)
++{
++	if (!opd_unixnu_verified || sectors == 0 || rel_lba >= opd_unixnu_sectors ||
++	    sectors > opd_unixnu_sectors - rel_lba) {
++		return -1;
++	}
++	if (opd_ufs_trim_on < 0) {
++		uint32_t want = 1;
++		(void)PE_parse_boot_argn("iceufs_trim", &want, sizeof(want));
++		opd_ufs_trim_on = want ? 1 : 0;
++	}
++	if (opd_ufs_trim_on == 0) {
++		return -2;
++	}
++	uint64_t abs_lba = opd_unixnu_first_lba + rel_lba;
++	if (opd_unixnu_data_min_lba == 0 || abs_lba < opd_unixnu_data_min_lba ||
++	    abs_lba + sectors > opd_unixnu_last_lba + 1ULL) {
++		return -2;
++	}
++	opd_guardian_ping();
++	opd_hw_acquire(false);
++	if (!opd_ufs_ensure_ready_locked()) {
++		opd_hw_release();
++		return -3;
++	}
++	int rc = 0;
++	uint64_t lba = abs_lba;
++	uint32_t left = sectors;
++	while (left > 0) {
++		uint32_t n = left > OPD_TRIM_MOST ? OPD_TRIM_MOST : left;
++		uint8_t list[OPD_TRIM_LIST];
++		bzero(list, sizeof(list));
++		list[1] = OPD_TRIM_LIST - 2U;
++		list[3] = 16U;
++		opd_put_be32(list + 8, (uint32_t)(lba >> 32));
++		opd_put_be32(list + 12, (uint32_t)lba);
++		opd_put_be32(list + 16, n);
++		opd_io_copy_to((volatile uint8_t *)(opd_dma_va + OPD_DMA_DATA_OFF), list, OPD_TRIM_LIST);
++		uint8_t cdb[10];
++		bzero(cdb, sizeof(cdb));
++		cdb[0] = 0x42;
++		cdb[8] = OPD_TRIM_LIST;
++		rc = opd_ufs_scsi(0, cdb, 10, 1, OPD_DMA_DATA_OFF, OPD_TRIM_LIST);
++		if (rc != 0 && opd_ufs_host_reset_locked() == 0) {
++			opd_io_copy_to((volatile uint8_t *)(opd_dma_va + OPD_DMA_DATA_OFF), list, OPD_TRIM_LIST);
++			rc = opd_ufs_scsi(0, cdb, 10, 1, OPD_DMA_DATA_OFF, OPD_TRIM_LIST);
++		}
++		if (rc != 0) {
++			break;
++		}
++		lba += n;
++		left -= n;
++	}
++	opd_hw_release();
++	if (rc == 0 && opd_ufs_trim_logged == 0) {
++		opd_ufs_trim_logged = 1;
++		printf("opd-ufs: trim: SCSI UNMAP active (iceufs_trim=1)\n");
++	}
++	return rc;
++}
++
+ /* --- Exported C primitives for IcelandUfs / IcelandSourceStorage --- */
+ int
+ opd_ufs_unixnu_init(uint64_t *out_first_lba, uint64_t *out_last_lba)
+@@ -913,6 +1520,9 @@
+ 		(void)opd_verify_gpt_locked();
+ 	}
+ 	ok = ok && opd_unixnu_verified;
++	if (ok) {
++		opd_ufs_configure_wb_locked();
++	}
+ 	opd_hw_release();
+ 	if (!ok) {
+ 		return -1;
+@@ -949,9 +1559,23 @@
+ 	uint32_t done = 0;
+ 	int rc = 0;
+ 	while (done < sectors) {
+-		uint32_t chunk = sectors - done;
+-		if (chunk > OPD_MAX_XFER_SECS) chunk = OPD_MAX_XFER_SECS;
+-		rc = opd_ufs_read10(opd_unixnu_first_lba + rel_lba + done, chunk, out + (size_t)done * OPD_SECTOR_SIZE);
++		uint32_t remaining = sectors - done;
++		uint32_t wave = remaining > OPD_Q31_TAGS * OPD_MAX_XFER_SECS
++		    ? OPD_Q31_TAGS * OPD_MAX_XFER_SECS : remaining;
++		if (wave > 1 && opd_ufs_q31_enabled()) {
++			int brc = opd_ufs_batch_locked(opd_unixnu_first_lba + rel_lba + done,
++			    wave, out + (size_t)done * OPD_SECTOR_SIZE, false, false);
++			if (brc == 0) {
++				done += wave;
++				continue;
++			}
++			if (brc != -1) {
++				(void)opd_ufs_host_reset_locked();
++			}
++		}
++		uint32_t chunk = remaining > OPD_MAX_XFER_SECS ? OPD_MAX_XFER_SECS : remaining;
++		rc = opd_ufs_read10(opd_unixnu_first_lba + rel_lba + done, chunk,
++		    out + (size_t)done * OPD_SECTOR_SIZE);
+ 		if (rc != 0) break;
+ 		done += chunk;
+ 	}
+@@ -980,9 +1604,23 @@
+ 	uint32_t done = 0;
+ 	int rc = 0;
+ 	while (done < sectors) {
+-		uint32_t chunk = sectors - done;
+-		if (chunk > OPD_MAX_XFER_SECS) chunk = OPD_MAX_XFER_SECS;
+-		rc = opd_ufs_write10_bounded(abs_lba + done, chunk, in + (size_t)done * OPD_SECTOR_SIZE, fua != 0);
++		uint32_t remaining = sectors - done;
++		uint32_t wave = remaining > OPD_Q31_TAGS * OPD_MAX_XFER_SECS
++		    ? OPD_Q31_TAGS * OPD_MAX_XFER_SECS : remaining;
++		if (wave > 1 && opd_ufs_q31_enabled()) {
++			int brc = opd_ufs_batch_locked(abs_lba + done, wave,
++			    (uint8_t *)in + (size_t)done * OPD_SECTOR_SIZE, true, fua != 0);
++			if (brc == 0) {
++				done += wave;
++				continue;
++			}
++			if (brc != -1) {
++				(void)opd_ufs_host_reset_locked();
++			}
++		}
++		uint32_t chunk = remaining > OPD_MAX_XFER_SECS ? OPD_MAX_XFER_SECS : remaining;
++		rc = opd_ufs_write10_bounded(abs_lba + done, chunk,
++		    in + (size_t)done * OPD_SECTOR_SIZE, fua != 0);
+ 		if (rc != 0) break;
+ 		done += chunk;
+ 	}

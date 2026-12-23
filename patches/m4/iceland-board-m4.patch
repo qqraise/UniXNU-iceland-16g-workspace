@@ -1,0 +1,31 @@
+diff --git a/board.toml b/board.toml
+--- a/board.toml
++++ b/board.toml
+@@ -169,6 +169,16 @@
+   # Phase M3: board-level Wi-Fi stall recovery (disconnect + radio power cycle after
+   # repeated RX stalls); icewifi_recover=0 disables the power-cycle step.
+   "icewifi_recover=1",
++  # Phase M4: camera CoreMediaIO service (icecam=5), Iris VPU 4.0 hardware decode
++  # (icevideo=1), NT36536 active stylus (icepen=1), UFS WriteBooster (native-ufs-wb),
++  # TRIM (iceufs_trim), host-reset requeue (iceufs_reset) and 31-tag queue (iceufs_q31).
++  "icecam=5",
++  "icevideo=1",
++  "icepen=1",
++  "native-ufs-wb=1",
++  "iceufs_reset=1",
++  "iceufs_trim=1",
++  "iceufs_q31=1",
+ ]
+ 
+ [payload.adt]
+@@ -195,6 +205,10 @@
+ data_gib = 128
+ skip_setup = true
+ boot_shims = true
++# Phase M4: stage the machine-local vpu40_2v.mbn and signed camera CoreMediaIO
++# userland into the single main boot add-on under /private/var/ngpu/firmware/.
++# build-boot-runtime.py then appends every camera CDHash to owner trust cache.
++firmware_tools = ["scripts/stage-video-firmware.py", "scripts/stage-camera-userland.py"]
+ trust_components = ["StaticTrustCache", "Cryptex1,SystemTrustCache", "Cryptex1,AppTrustCache"]
+ 
+ [package]

@@ -1,0 +1,66 @@
+diff --git a/package/power/IcelandBatteryProbe.cpp b/package/power/IcelandBatteryProbe.cpp
+index 31d19a2..8dec27e 100644
+--- a/package/power/IcelandBatteryProbe.cpp
++++ b/package/power/IcelandBatteryProbe.cpp
+@@ -39,6 +39,7 @@ uint32_t qcom_ucsi_maybe_data_host(uint8_t *out) __attribute__((weak_import));
+ bool qcom_ucsi_dr_swap_pending(void) __attribute__((weak_import));
+ bool iceland_usb_sourcing_vbus(void) __attribute__((weak_import));
+ bool iceland_usb_partner_dfp(void) __attribute__((weak_import));
++bool iceland_usb_sink_contract(void) __attribute__((weak_import));
+ void qcom_dwc3_vbus(int online) __attribute__((weak_import));
+ extern volatile uint32_t iceland_dp_pan_on __attribute__((weak_import));
+ void iceland_dp_pan(const uint8_t *data, uint32_t len) __attribute__((weak_import));
+@@ -435,6 +436,7 @@ void bmCheckOtg(IcelandBattmgr *b) {
+         b->otg_refused = 0u;
+         b->otg_curr_due = 0u;
+         b->otg_boost_due = 0u;
++        b->otg_notif_mask &= ~8u;
+         __atomic_store_n(&gOtgState, 0, __ATOMIC_RELEASE);
+         if (!b->otg_released || b->otg_boost_on) {
+             b->otg_boost_on = 0u;
+@@ -456,7 +458,25 @@ void bmCheckOtg(IcelandBattmgr *b) {
+         tempC = t / 100;
+     }
+     const bool telemetryReady = hasOnline && hasVolt && hasCap;
+-    const bool wantBoost = telemetryReady && (b->otg_sourcing != 0u) && !online && !partnerDfp &&
++    // M2 DPX item 4 (icebatt_otgfast, default on; icebatt_otgfast=0 restores the 0x50-only wait):
++    // an unpowered dock (connected sink partner with UCSI opmode <= 1, no power contract) never enters DP alt mode if
++    // VBUS waits for SOCCP's 0x50. Only a fresh UCSI status with a real contract in which we sink (opmode >= 2, the dock's
++    // charger is in) keeps the veto; everything else may raise VBUS as soon as a non-DFP cable partner is present.
++    static int otgfast_word = -1;
++    if (otgfast_word < 0) {
++        uint32_t w = 1;
++        (void)PE_parse_boot_argn("icebatt_otgfast", &w, sizeof(w));
++        otgfast_word = w != 0 ? 1 : 0;
++    }
++    const bool sinkContract = (&iceland_usb_sink_contract && iceland_usb_sink_contract());
++    const bool fastSource = otgfast_word == 1 && !sinkContract &&
++                            (hasOnline && !online && (cid == 1 || cableConn));
++    const bool allowSource = (b->otg_sourcing != 0u) || fastSource;
++    if (fastSource && !partnerDfp && !b->otg_boost_on && (b->otg_notif_mask & 8u) == 0u) {
++        iceland_power_log("[battery] otgfast: no sink contract: VBUS may rise without waiting for SOCCP 0x50\n");
++        b->otg_notif_mask |= 8u;
++    }
++    const bool wantBoost = telemetryReady && allowSource && !sinkContract && !online && !partnerDfp &&
+                            !b->otg_refused && (battMv >= 3600) && (soc >= 15) && (tempC >= 0 && tempC <= 45);
+ 
+     if (wantBoost && !b->otg_boost_on && !b->otg_boost_due && !b->otg_curr_due &&
+diff --git a/package/usb/IcelandDwc3.cpp b/package/usb/IcelandDwc3.cpp
+index 189fea7..fa336f0 100644
+--- a/package/usb/IcelandDwc3.cpp
++++ b/package/usb/IcelandDwc3.cpp
+@@ -1043,6 +1043,14 @@ extern "C" bool iceland_usb_partner_dfp(void) {
+            gUcsi.connected && (gUcsi.partner == kUcsiPartnerDfp);
+ }
+ 
++// M2 DPX item 4 (VBUS for an unpowered dock): UCSI fresh status with a real power contract (opmode >= 2, e.g. PD/Type-C
++// current) in which we sink. Only this case keeps the OTG VBUS veto/wait; a connected unpowered sink partner (opmode <= 1)
++// is allowed VBUS at once (IcelandBatteryProbe's icebatt_otgfast equivalent).
++extern "C" bool iceland_usb_sink_contract(void) {
++    return gUcsi.status_valid && gUcsi.state != kUcsiFailed && gUcsi.connected &&
++           gUcsi.power_dir == 0u && gUcsi.power_op_mode >= 2u;
++}
++
+ extern "C" bool qcom_ucsi_dr_swap_pending(void) {
+     if (gUcsi.state == kUcsiSetDataHost || gUcsi.state == kUcsiAckDataHost) return true;
+     return __atomic_load_n(&gWantDataHost, __ATOMIC_ACQUIRE) != 0u;

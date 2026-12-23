@@ -1,0 +1,46 @@
+--- a/board.toml
++++ b/board.toml
+@@ -101,12 +101,28 @@
+ OPD2513_UFS_AUTOREBOOT = "0"
+ OPD2513_WDT_SELFTEST = "1"
+ 
++[adt.root.string]
++# Phase M3: Apple Account / FairPlay identity. Git keeps non-personal placeholders;
++# scripts/board-identity.sh replaces serial/MLB from local/identity (gitignored) for the
++# duration of a build and restores them on exit. model/regulatory/region follow the
++# Mac17,11 macOS 27.3 profile form used by the community iceland ports. The random 6-byte
++# ROM stays in local/identity for a future CHRP NVRAM bank; macOS does not read an ASCII
++# /rom property, so none is emitted in ADT root.
++serial-number = "<local-serial>"
++mlb-serial-number = "<local-mlb>"
++model-number = "MRW03"
++regulatory-model-number = "A3401"
++region-info = "LL/A"
++
+ [adt.product.string]
+ "artwork-display-gamut" = "sRGB"
+ "product-soc-name" = "Qualcomm Snapdragon 8 Elite Gen 5"
+ 
+ [adt.defaults.u32]
+ sleep-disabled = 1
++# Phase M3: AMFI still reads /defaults/vmm-present (virtual platform avoids waiting for
++# ApplePMGRNub/SEP). Account/AirDrop daemons are hidden from kern.hv_vmm_present through
++# the vmm-hide boot-arg below (upstream macos-vmm-present-proc-filter.patch).
+ vmm-present = 1
+ "kern.maxvnodes" = 78848
+ 
+@@ -145,6 +161,14 @@
+   "interrupt-masked-debug-mode=0",
+   "sched_preemption_disable_debug_mode=0",
+   "opd2513-panic-reboot=1",
++  # Phase M3: WCN7860 software AWDL / AirDrop (awdl0, ShengEthernet + WifiAwdl).
++  "awdl=1",
++  # Phase M3: make Apple Account / FairPlay / push / AirPlay / AirDrop / Weather daemons
++  # see kern.hv_vmm_present=0 while AMFI keeps /defaults/vmm-present=1. 249 chars <= 255.
++  "vmm-hide=adid,fairplayd,fairplaydeviceidentityd,akd,corebrightnessd,apsd,identityservicesd,imagent,AirPlayXPCHelper,AirPlayUIAgent,sharingd,rapportd,ControlCenter,wifip2pd,Weather,WeatherWidget,bluetoothd,BlueTool,AppleIDSettings,accountsd,appleaccountd,cdpd",
++  # Phase M3: board-level Wi-Fi stall recovery (disconnect + radio power cycle after
++  # repeated RX stalls); icewifi_recover=0 disables the power-cycle step.
++  "icewifi_recover=1",
+ ]
+ 
+ [payload.adt]

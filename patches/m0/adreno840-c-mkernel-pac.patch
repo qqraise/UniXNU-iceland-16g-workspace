@@ -1,0 +1,13 @@
+diff --git a/package/build-iceland-adreno840.py b/package/build-iceland-adreno840.py
+index 9151d37..19c094b 100644
+--- a/package/build-iceland-adreno840.py
++++ b/package/build-iceland-adreno840.py
+@@ -221,7 +221,7 @@ def main():
+             elif val == '-mllvm' and i + 1 < len(argv) and 'global-dtor' in argv[i + 1]:
+                 i += 1
+             elif val in ('-xc++', '--driver-mode=g++', '-MD', '-MMD', '-MP', '-fno-rtti', '-fno-exceptions',
+-                         '-fapple-kext', '-fno-use-cxa-atexit', '-mkernel', '-fsized-deallocation',
++                         '-fapple-kext', '-fno-use-cxa-atexit', '-fsized-deallocation',
+                          '-fc++-static-destructors=none') or val.startswith('-std=') or val.startswith('-stdlib='):
+                 pass
+             elif val == '-Xclang' and (argv[i + 1].startswith('-W') or 'c++' in argv[i + 1]):

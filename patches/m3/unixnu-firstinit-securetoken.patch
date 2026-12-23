@@ -1,0 +1,147 @@
+--- a/scripts/make-macos-data-seed.py
++++ b/scripts/make-macos-data-seed.py
+@@ -62,6 +62,10 @@
+ KCPASSWORD = 'private/etc/kcpassword'
+ KEYBOARD_TYPE = 'Library/Preferences/com.apple.keyboardtype.plist'
+ USER_TEMPLATE = 'Library/User Template'
++# Phase M3: first-install helper that disables automatic SecureToken enrollment (AKS
++# 0xe00002c7 workaround for System Settings change-password) in the booted Data volume.
++FIRSTINIT_SCRIPT = 'private/var/iceland/firstinit.sh'
++FIRSTINIT_PLIST = 'Library/LaunchDaemons/com.iceland.firstinit.plist'
+ KCPASSWORD_KEY = bytes.fromhex('7d895223d2bcddeaa3b91f')
+ SETUP_SKIP_ITEMS = ['Accessibility', 'AdditionalPrivacySettings', 'Appearance', 'AppleID', 'AppStore', 'Biometric', 'Diagnostics',
+                     'DisplayTone', 'EnableLockdownMode', 'FileVault', 'iCloudDiagnostics', 'iCloudStorage', 'Intelligence', 'Location',
+@@ -196,7 +200,10 @@
+     guid = str(uuid.uuid4()).upper()
+     write_root(dslocal / 'users' / (name + '.plist'), plistlib.dumps({
+         'name': [name], 'realname': [real_name or name], 'uid': [str(uid)], 'gid': ['20'], 'home': ['/Users/' + name], 'shell': ['/bin/zsh'],
+-        'generateduid': [guid], 'passwd': ['********'], 'authentication_authority': [';ShadowHash;HASHLIST:<SALTED-SHA512-PBKDF2>'],
++        'generateduid': [guid], 'passwd': ['********'],
++        # Phase M3: keep OpenDirectory from creating the unsupported first SecureToken
++        # AKS verifier (AKS 0xe00002c7); firstinit.sh applies the same tag to later users.
++        'authentication_authority': [';ShadowHash;HASHLIST:<SALTED-SHA512-PBKDF2>', ';DisabledTags;SecureToken'],
+         'ShadowHashData': [shadow], '_writers_passwd': [name], '_writers_realname': [name], '_writers_hint': [name]},
+         fmt=plistlib.FMT_BINARY), 0o600)
+     for group in ('admin', 'staff'):
+@@ -230,6 +237,70 @@
+             target = home / path.lstrip('/')
+             if target.exists():
+                 target.chmod(int(entry['Argument'], 8))
++
++
++def add_first_init_securetoken(mount):
++    """Install a boot helper (RunAtLoad + LaunchOnlyOnce, so it runs once on every boot) that
++    idempotently appends ;DisabledTags;SecureToken to every local user (uid >= 501), so System
++    Settings / passwd update ShadowHash directly instead of failing with AKS 0xe00002c7
++    (kIOReturnUnsupported) while creating a SecureToken. It scans the directory on every boot
++    (already-tagged users only cost one dscl read) so users created later are covered too and
++    a boot where opendirectoryd was not ready self-heals on the next start."""
++    script = r"""#!/bin/sh
++# Iceland first-install helper (Phase M3). Runs once per boot from launchd:
++# idempotently disable automatic SecureToken enrollment for every local user
++# (uid >= 501) so password changes work without an Apple SEP/AKS SecureToken
++# (AKS 0xe00002c7). Already-tagged users cost one dscl read; a failure exits
++# non-zero and the next boot retries (no one-shot marker).
++i=0
++while [ "$i" -lt 30 ]; do
++    [ -d /var/db/dslocal/nodes/Default/users ] && break
++    sleep 1
++    i=$((i + 1))
++done
++pending=0
++for attempt in 1 2 3 4 5 6 7 8 9 10; do
++    pending=0
++    for plist in /var/db/dslocal/nodes/Default/users/*.plist; do
++        [ -f "$plist" ] || continue
++        name=$(/usr/libexec/PlistBuddy -c 'Print :name:0' "$plist" 2>/dev/null) || continue
++        uid=$(/usr/libexec/PlistBuddy -c 'Print :uid:0' "$plist" 2>/dev/null) || continue
++        case "$uid" in ''|*[!0-9]*) continue ;; esac
++        [ "$uid" -ge 501 ] || continue
++        if ! /usr/bin/dscl . -read "/Users/$name" >/dev/null 2>&1; then
++            pending=1
++            continue
++        fi
++        if /usr/bin/dscl . -read "/Users/$name" AuthenticationAuthority 2>/dev/null | /usr/bin/grep -q 'DisabledTags;SecureToken'; then
++            continue
++        fi
++        if /usr/bin/dscl . -append "/Users/$name" AuthenticationAuthority ';DisabledTags;SecureToken'; then
++            /usr/bin/logger -t iceland-firstinit "disabled SecureToken auto-enrollment for $name"
++        else
++            pending=1
++        fi
++    done
++    [ "$pending" = 0 ] && break
++    sleep 2
++done
++if [ "$pending" != 0 ]; then
++    /usr/bin/logger -t iceland-firstinit "not ready; will retry on next boot"
++    exit 1
++fi
++exit 0
++"""
++    plist = plistlib.dumps({
++        'Label': 'com.iceland.firstinit',
++        'ProgramArguments': ['/bin/sh', '/' + FIRSTINIT_SCRIPT],
++        'ProcessType': 'Background',
++        'RunAtLoad': True,
++        'LaunchOnlyOnce': True,
++        'StandardOutPath': '/var/log/iceland-firstinit.log',
++        'StandardErrorPath': '/var/log/iceland-firstinit.log',
++        'ThrottleInterval': 5,
++    }, fmt=plistlib.FMT_XML)
++    write_root(mount / FIRSTINIT_SCRIPT, script.encode(), 0o755)
++    write_root(mount / FIRSTINIT_PLIST, plist, 0o644)
+ 
+ 
+ def add_keyboard_types(mount, entries):
+@@ -374,6 +445,7 @@
+                 add_keyboard_types(scratch, args.keyboard_type)
+             if args.auto_login:
+                 add_auto_login(scratch, *args.user.split(':', 1))
++            add_first_init_securetoken(scratch)
+             remove_volume_logs(scratch)
+             with new_volume(raw, '512m') as mount:
+                 subprocess.run(['ditto', scratch, mount], check=True)
+--- a/tests/macos/test_seed_account.py
++++ b/tests/macos/test_seed_account.py
+@@ -7,6 +7,7 @@
+ import json
+ from pathlib import Path
+ import plistlib
++import subprocess
+ import sys
+ import tempfile
+ import types
+@@ -63,6 +64,7 @@
+             self.assertEqual(user['name'], ['unixnu'])
+             self.assertEqual(user['realname'], ['UniXNU'])
+             self.assertEqual(user['home'], ['/Users/unixnu'])
++            self.assertIn(';DisabledTags;SecureToken', user['authentication_authority'])
+             login = plistlib.loads((root / SEED.LOGINWINDOW_PREFS).read_bytes())
+             self.assertEqual(login['autoLoginUser'], 'unixnu')
+             self.assertNotIn(b'test-only-password', (node / 'users/unixnu.plist').read_bytes())
+@@ -72,5 +74,24 @@
+             self.assertEqual((root / SEED.KCPASSWORD).stat().st_mode & 0o777, 0o600)
+ 
+ 
++    def test_first_init_securetoken_helper(self):
++        with tempfile.TemporaryDirectory() as directory, patch.object(SEED.os, 'chown'):
++            root = Path(directory)
++            SEED.add_first_init_securetoken(root)
++            script = root / SEED.FIRSTINIT_SCRIPT
++            self.assertTrue(script.is_file())
++            self.assertEqual(script.stat().st_mode & 0o777, 0o755)
++            subprocess.run(['/bin/sh', '-n', str(script)], check=True)
++            text = script.read_text()
++            self.assertIn('/usr/bin/dscl . -append', text)
++            self.assertIn(';DisabledTags;SecureToken', text)
++            self.assertNotIn('MARK', text)  # every-boot idempotent scan, no one-shot marker
++            plist = plistlib.loads((root / SEED.FIRSTINIT_PLIST).read_bytes())
++            self.assertEqual(plist['Label'], 'com.iceland.firstinit')
++            self.assertEqual(plist['ProgramArguments'], ['/bin/sh', '/' + SEED.FIRSTINIT_SCRIPT])
++            self.assertTrue(plist['RunAtLoad'])
++            self.assertTrue(plist['LaunchOnlyOnce'])
++
++
+ if __name__ == '__main__':
+     unittest.main()
