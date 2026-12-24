@@ -111,6 +111,9 @@
 - [ ] 生成 iPadOS 27 `OS` + `SystemOS` root policies 及跳过激活的 APFS `Data` seed，将 UUID 回填至 `iceland_ipados27_4k_defconfig`，写入独立 UFS 测试分区。
 
 ### 4.6 Phase 1 验收关卡（Gate 1.1 ~ Gate 1.5）
+
+> 真机验收（Gate 1.4 起）流程见 [`docs/ipados27-gate-runbook.md`](docs/ipados27-gate-runbook.md)。
+
 - [ ] **Gate 1.1（配置与补丁）**：`./unixnu defconfig` → `./unixnu tree` 四层补丁 **0 冲突**，`iceland.dts` 编出 DTB。
   - 记录（run-9）：setup（步骤 2+3）通过，tree 组装、feeds 拉取、`unixnu.lock` 写入、4 个 Mu 依赖克隆完成；113 补丁 series 在 scratch clone 中 0 冲突。`iceland.dts` → DTB 证明仍待 payload/firmware 阶段产出（`ctx.work/device-tree/hardware.dtb`），故本关保持未勾选。
 - [x] **Gate 1.2（纯开源编译）**：`./unixnu build package` 与 `./unixnu build kernel` 编出 UEFI `.efi`、XNU 4K 内核、`libIcelandSourceStorage.a`、`libNativeLegacyDisplay.late.a`（`24A446`）与 `fileset-reference`。
@@ -247,6 +250,7 @@
 - [x] **固件占位策略**：`inputs/gpu-fw/` 4 个 256B 占位 SHA 不匹配 EXPECTED_FIRMWARE；`ICELAND_GPU_FW_OPTIONAL=1` 时发出零长 fallback 符号（`_sym: .byte 0`、`_sym_size: .quad 0`），GPU 探针运行时惰性，strict 构建仍保留 SHA-256 门禁。真机就绪后从设备 `vendor:/firmware/`（OPD2513）拉取真实 blob 并过 `check-inputs.sh`。
 - [x] **可复现性**：a840 源码在 clone git 中 tracked（clean status）；overlay `package/adreno840/` 为空目录占位；overlay→clone 经 `scripts/apply-phase1-fixes.sh` 同步（overlay 脚本编辑后必须先同步再重建；adreno/display/touch 脚本 md5 与 clone 一致）。独立重跑归档：`--tree <tree> --device <clone>` + `ICELAND_GPU_FW_OPTIONAL=1` → 37 对象 → `libAdreno740.a`（3,101,824 B），firmware-stub=4/4 告警符合预期。
 - [ ] **待真机**：Gate 3.1–3.4；§6.3 Metal 路线 A/B 决策；真实 GPU 固件拉取；`dpu-direct=1`/`dpu-ubwc=2` 逐步打开。
+- [x] **真机轮准备（2026-12-24）**：新增 [`scripts/pull-ipados27-firmware.sh`](scripts/pull-ipados27-firmware.sh)（adb 拉取 GPU/触控/VPU/16GB FDT 至 `inputs/`，与 `EXPECTED_FIRMWARE` 做 SHA-256 对比，`--record-gpu-shas` 可采纳真机哈希并同步 overlay/clone/`check-inputs.sh`）与 [`docs/ipados27-gate-runbook.md`](docs/ipados27-gate-runbook.md)（Gate 1.4–3.4 逐级验收：前置输入表、GPT/UFS 备份红线、IPSW + `--init-data` 首装、逐关判据、Metal 路线决策点、证据与回退）。真机到货即按 runbook 执行。
 
 ---
 
