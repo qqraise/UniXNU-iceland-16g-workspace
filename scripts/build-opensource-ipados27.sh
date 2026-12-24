@@ -9,6 +9,7 @@ set -euo pipefail
 WS_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 export PATH="/opt/homebrew/opt/lld/bin:/opt/homebrew/opt/llvm/bin:/opt/homebrew/bin:$PATH"
+"$WS_ROOT/scripts/apply-phase1-fixes.sh"
 # Xcode 26.3 clang compatibility (same override as the macOS lab).
 export CCC_OVERRIDE_OPTIONS="# +-Wno-unknown-warning-option"
 

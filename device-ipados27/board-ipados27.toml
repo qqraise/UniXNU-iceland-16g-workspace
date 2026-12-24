@@ -24,7 +24,6 @@ lba_bytes = 4096
 include = [
   "ArmDTPlatform",
   "ArmCpu",
-  "SoftwareAES",
   "XnuPrelink",
   "DarwinBoot",
   "GopFramebuffer",
@@ -42,8 +41,6 @@ archives = [
   "build-corecrypto-14.py --namespace",
   "component:ArmDTPlatform",
   "component:ArmCpu",
-  "component:SoftwareAES",
-  "build-software-aes-bindings.py",
   "build-libpthread-kernel.py",
   "component:RamBlock",
   "component:AppleKeyStoreState",
@@ -53,6 +50,9 @@ archives = [
 ]
 
 [kernel.prelink]
+# Phase 1 keeps the profile regression bounds; the device copy drops only the
+# Phase-2 IOHIDDevice::handleOpen required adapter branch (not linked in Phase 1).
+regression_policy = "device:prelink-regression-ipados27.json"
 # The ipados-27.0.1-24A446 profile supplies extra_args (--fileset-reference ... --allow-missing);
 # the board must NOT redefine extra_args so those arguments survive the merge.
 # Roots: the profile's 31 entries plus the USB device and host stacks (host mode reaches
@@ -240,7 +240,7 @@ skip_setup = true
 # apfs-boot-shim=1 removed for Phase 1 (native-ufs-root=1 path), so the owner
 # apfs_boot_util addon is not built (macOS-only, docs/reference/configuration.md).
 boot_shims = false
-trust_components = ["StaticTrustCache", "Cryptex1,SystemTrustCache", "Cryptex1,AppTrustCache"]
+trust_components = ["StaticTrustCache", "Cryptex1,SystemTrustCache"]
 
 [package]
 unixnu = "../UniXNU"
@@ -263,16 +263,3 @@ ramdisk_max_bytes = 214958080
 # 256 MiB: FD + BootShim + encoded payload + FDT stays far below the 768 MiB
 # fastboot download limit (bring-up limit).
 max_image_bytes = 268435456
-
-# The 24A446 profile's prelink-regression policy is calibrated against the full reference
-# build (44 roots, legacy-display stack linked, complete peripheral modules; a curated
-# 27-stub baseline). The Phase-1 minimal tree strips touch/usb/audio/wifi/bt/power/acm/dp/
-# video/camera/eth/SoftGpu (PLAN 4.4) and defers IOHIDDevice ABI rebinding to Phase 2
-# (PLAN 5.2), so it intrinsically stubs 302 sites beyond that baseline and lacks the
-# IOHIDDevice::handleOpen branch. The policy cannot be satisfied without re-adding the
-# stripped modules, so this board removes it for the 24A446 profile (vermeer precedent).
-# The stub situation stays visible in kernel/kernel.json, the diagnostic record
-# emit_prelink writes beside the promoted kernel. Revisit when Phase 2 restores the input
-# stack and the tree approaches the reference build.
-["os_overrides"."ipados-27.0.1-24A446"]
-"remove" = ["kernel.prelink.regression_policy"]

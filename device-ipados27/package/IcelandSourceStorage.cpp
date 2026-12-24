@@ -45,7 +45,7 @@ extern void __GLOBAL__sub_I_IOBlockStorageDevice_cpp(void) __asm__("__GLOBAL__su
 extern void __GLOBAL__sub_I_IcelandUfs_cpp(void)           __asm__("__GLOBAL__sub_I_IcelandUfs.cpp");
 extern void __GLOBAL__sub_I_NativeRamBlock_cpp(void)       __asm__("__GLOBAL__sub_I_NativeRamBlock.cpp");
 
-/* Expected sizeof(IOBlockStorageDevice) compiled with TARGET_OS_OSX=1 (generated header) */
+/* Expected sizeof(IOBlockStorageDevice) compiled for the iOS/iPadOS target (TARGET_OS_OSX=0) */
 extern const uint32_t iceland_expected_ioblockstoragedevice_size;
 }
 

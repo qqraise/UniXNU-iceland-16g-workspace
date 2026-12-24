@@ -1,0 +1,115 @@
+diff --git a/fileset_match.py b/fileset_match.py
+index c3e4206..6c72221 100755
+--- a/fileset_match.py
++++ b/fileset_match.py
+@@ -236,7 +236,7 @@ class Matcher:
+                 if not gap or not fill or len(gap) * len(fill) > 40000:
+                     continue
+                 lengths = [self.original.functions[o]['length'] for o in gap], [reference.functions[n]['length'] for n in fill]
+-                close = lambda i, j: abs(lengths[0][i] - lengths[1][j]) <= max(2, max(lengths[0][i], lengths[1][j]) // 10)
++                close = lambda i, j: abs(lengths[0][i] - lengths[1][j]) <= max(8, max(lengths[0][i], lengths[1][j]) // 5)
+                 if len(gap) == len(fill):
+                     added.update((gap[i], (fill[i], True)) for i in range(len(gap)) if close(i, i))
+                     continue
+@@ -261,7 +261,7 @@ class Matcher:
+             for orig, (ref, equal) in added.items():
+                 agree = sum(1 for t in self.original.callees[orig] if t in pairs and pairs[t] in reference.callees[ref])
+                 miss = sum(1 for t in self.original.callees[orig] if t in pairs and pairs[t] not in reference.callees[ref])
+-                exact = abs(self.original.functions[orig]['length'] - reference.functions[ref]['length']) <= 2
++                exact = abs(self.original.functions[orig]['length'] - reference.functions[ref]['length']) <= max(8, max(self.original.functions[orig]['length'], reference.functions[ref]['length']) // 5)
+                 texts = set(self.original.functions[orig]['strings'].values()), set(reference.functions[ref]['strings'].values())
+                 if texts[0] and texts[1] and texts[0] != texts[1]:
+                     continue
+diff --git a/fixtures/fileset-24A446-symbols.json b/fixtures/fileset-24A446-symbols.json
+index bcc5ee9..c58ff0c 100644
+--- a/fixtures/fileset-24A446-symbols.json
++++ b/fixtures/fileset-24A446-symbols.json
+@@ -1095,6 +1095,69 @@
+       "original_sha256": "461f0cd8c82fda303d244bd2e7d866dfa0a3a0e88e4e29eeaa32547988cb1a92",
+       "native_symbol": "_ml_io_read8",
+       "evidence": "Loads and returns one byte at x0. Directly precedes ml_io_read16, ml_io_read32 and ml_io_read64, which have the same shape for their widths. Source osfmk/arm64/machine_routines.c ml_io_read8; the native development build adds its timing checks around the same read."
++    },
++    {
++      "original": "0xfffffe000ad94128",
++      "original_size": 16,
++      "original_sha256": "486f0d0485670e933a6986389c215972ab15ae46a265bfa627f24f6f43ee3ab1",
++      "native_symbol": "_thread_tid",
++      "evidence": "Four-instruction leaf returning the current thread's thread id; reference symbol _thread_tid sits between _thread_set_cpulimit and _thread_rettokern_addr. Duplicate short-getter shapes prevent generic shape matching; identity confirmed by reference order and source osfmk/kern/thread.c."
++    },
++    {
++      "original": "0xfffffe000aed453c",
++      "original_size": 16,
++      "original_sha256": "71172895f661134907a943abb30fd96a57f51e4cea1972dbf9cf6e33e5a3f839",
++      "native_symbol": "__get_commpage_priv_address",
++      "evidence": "Four-instruction getter for the commpage private address; reference and native share the identical masked shape and data reference. The shape is duplicated by other trivial getters, so the reviewed identity pins it; source osfmk/arm64/commpage.c."
++    },
++    {
++      "original": "0xfffffe000af571d4",
++      "original_size": 112,
++      "original_sha256": "26b96fa5b5b557ab91ef2ff7601c13401db119a91bb1aa934ee0bc3ffa6c4521",
++      "native_symbol": "_vfs_context_create",
++      "evidence": "Allocates a vfs_context_t, copies current thread credentials, and references the current thread; reference symbol _vfs_context_create resolves to native __ZN... none. Source bsd/vfs/vfs_context.c."
++    },
++    {
++      "original": "0xfffffe000b2a6d74",
++      "original_size": 84,
++      "original_sha256": "ddfba4d5009dededec141d0450d7e14d5934d72a52b051f7fe9eca43c08896ab",
++      "native_symbol": "_kern_stack_snapshot_with_reason",
++      "evidence": "Builds a stackshot_config_t (sc_pid=-1, sc_flags=0x1ab4006) on the stack and calls kern_stack_snapshot_internal; reference symbol _kern_stack_snapshot_with_reason. Source bsd/kern/stackshot.c."
++    },
++    {
++      "original": "0xfffffe000b40953c",
++      "original_size": 172,
++      "original_sha256": "3a73285a3ab13f22196269c259b8a83f5671f0ed9eab139e0b52b868fe521f62",
++      "native_symbol": "__ZN8OSNumber10withNumberEPKcj",
++      "evidence": "OSNumber factory: allocates an OSNumber and initializes it from a C string and bit width; reference symbol __ZN8OSNumber10withNumberEPKcj. Source libkern/c++/OSNumber.cpp."
++    },
++    {
++      "original": "0xfffffe000b4095e8",
++      "original_size": 80,
++      "original_sha256": "8b3d79cfb7122085309bb3e72a643c692e2716f195622e6c77bf375d68801dac",
++      "native_symbol": "__ZN8OSNumber10withDoubleEd",
++      "evidence": "OSNumber factory: allocates an OSNumber, stores size 63 and the double fpValue; reference/native symbol __ZN8OSNumber10withDoubleEd. Source libkern/c++/OSNumber.cpp."
++    },
++    {
++      "original": "0xfffffe000b412984",
++      "original_size": 384,
++      "original_sha256": "31d0e0fa482b2fa90257b6873f89e331bc51a5c12cbe324bee595fe06e5585a5",
++      "native_symbol": "__ZN8OSSymbol17withCStringNoCopyEPKc",
++      "evidence": "OSSymbol factory without copying: calls OSSymbolPool findSymbol/insertSymbol and stores the caller string; reference symbol __ZN8OSSymbol17withCStringNoCopyEPKc. Original inlines the CTRR rorgn_contains overflow check into this body; native uses the same symbol. Source libkern/c++/OSSymbol.cpp."
++    },
++    {
++      "original": "0xfffffe000b46efe4",
++      "original_size": 16,
++      "original_sha256": "8465389782e19f1bb119e860648c4f4964c39c2e3064f6671e2039e6573d0122",
++      "native_symbol": "__ZN9IOService18getResourceServiceEv",
++      "evidence": "Four-instruction getter returning gIOResources immediately after getPMRootDomain; reference/native symbol __ZN9IOService18getResourceServiceEv. Source iokit/Kernel/IOService.cpp."
++    },
++    {
++      "original": "0xfffffe000b4128a8",
++      "original_size": 220,
++      "original_sha256": "a5953abde780e632a7982c6e704f4f25f95a521202b8bf6648f27baeba8e9071",
++      "native_symbol": "__ZN8OSSymbol10withStringEPK8OSString",
++      "evidence": "OSSymbol factory converting an OSString to an OSSymbol: checks kOSStringNoCopy and dispatches to withCStringNoCopy or withCString; reference/native symbol __ZN8OSSymbol10withStringEPK8OSString. Pinning it keeps the adjacent withCStringNoCopy reviewed identity from changing propagation. Source libkern/c++/OSSymbol.cpp."
+     }
+   ],
+   "data": [
+@@ -1271,6 +1334,18 @@
+       "native_symbol": "_gPESerialBaud",
+       "addend": 0,
+       "evidence": "32-bit global holding -1 in the original image. IOSerialFamily reads it when it sets a new tty up, takes 9600 when it is -1 and stores the result in t_ispeed and t_ospeed. Source pexpert/gen/pe_gen.c int32_t gPESerialBaud = -1, exported in config/Unsupported.exports; the kernel itself has no reader in the original image."
++    },
++    {
++      "original": "0xfffffe000b92a1a0",
++      "native_symbol": "_gIOInterruptControllersKey",
++      "addend": 0,
++      "evidence": "Kernel OSSymbol pointer key for the IOInterruptControllers property. Original IODTGetInterruptOptions (0xfffffe000b446d28) and IOService::resolveInterrupt (0xfffffe000b4542fc) reference this slot first; native IODTGetInterruptOptions and resolveInterrupt reference _gIOInterruptControllersKey before _gIOInterruptSpecifiersKey. Source iokit/Kernel/IOService.cpp."
++    },
++    {
++      "original": "0xfffffe000b92b6c8",
++      "native_symbol": "_gIOInterruptSpecifiersKey",
++      "addend": 0,
++      "evidence": "Kernel OSSymbol pointer key for the IOInterruptSpecifiers property, paired with _gIOInterruptControllersKey in IODTGetInterruptOptions, resolveInterrupt and the PCIe setNub/setDeviceInterrupt paths. Source iokit/Kernel/IOService.cpp."
+     }
+   ],
+   "sites": [

@@ -200,8 +200,9 @@ if [ ! -f "$OVERLAY/board-ipados27.toml" ]; then
   exit 1
 fi
 
-# board.toml replacement
+# board.toml replacement + device-local Phase-1 prelink regression policy
 cp "$OVERLAY/board-ipados27.toml" "$ICE/board.toml"
+cp "$OVERLAY/prelink-regression-ipados27.json" "$ICE/prelink-regression-ipados27.json"
 
 # patches/xnu-12377: replace wholesale (checkout's macOS dir is stale for this port)
 rm -rf "$ICE/patches/xnu-12377"
@@ -213,6 +214,12 @@ cp -R "$OVERLAY/package/." "$ICE/package/"
 cp -R "$OVERLAY/scripts/." "$ICE/scripts/"
 
 log "overlay copied into $ICE"
+
+# ---------------------------------------------------------------------------
+# 5b. Apply tracked Phase-1 fixes (XnuPrelink reference-order tolerance +
+#     reviewed 24A446 import identities) after the overlay copy.
+# ---------------------------------------------------------------------------
+bash "$ROOT/scripts/apply-phase1-fixes.sh"
 
 # ---------------------------------------------------------------------------
 # 6. Policy fixtures: merge sheng's ipados-27.0.1-24A446 policies into the

@@ -202,14 +202,11 @@ def main():
         tc_src = unixnu_scripts / 'linux/TargetConditionals.h'
     shutil.copyfile(tc_src, headers_inc / 'TargetConditionals.h')
 
-    # Generate macOS TARGET_OS_OSX=1 wrapper header (critical for arm64e IOBlockStorageDevice vtable!)
-    osx_hdr = out / 'macos-target.h'
-    osx_hdr.write_text(
-        '/* Generated: macOS IOStorageFamily ABI on the iOS-triple arm64e kernel. */\n'
-        '#include <TargetConditionals.h>\n'
-        '#undef TARGET_OS_OSX\n'
-        '#define TARGET_OS_OSX 1\n'
-    )
+    # iPadOS builds use the iOS TARGET_OS_OSX=0 IOBlockStorageDevice ABI. Do not force
+    # the macOS-only doLockUnlockMedia/reportLockability/reportPollRequirements/doDiscard
+    # virtual slots into the vtable; they would shift every later slot against 24A446.
+    stale_osx = out / 'macos-target.h'
+    stale_osx.unlink(missing_ok=True)
 
     # Patch IOBlockStorageDevice.cpp to register late as "UniXNUBlockStorageDevice" under Apple's IOBlockStorageDevice
     base_cpp = out / 'IOBlockStorageDevice.cpp'
@@ -218,6 +215,10 @@ def main():
     if original.count(macro) != 1:
         raise SystemExit('IOBlockStorageDevice.cpp registration macro mismatch')
     base_cpp.write_text(original.replace(macro, '''
+#include <TargetConditionals.h>
+#if TARGET_OS_OSX
+#error "iPadOS IOStorageFamily ABI requires TARGET_OS_OSX=0"
+#endif
 extern "C" const OSMetaClass *native_source_storage_parent(void);
 extern "C" const uint32_t iceland_expected_ioblockstoragedevice_size = sizeof(IOBlockStorageDevice);
 OSDefineMetaClassWithInit(IOBlockStorageDevice, IOService, )
@@ -241,7 +242,7 @@ OSDefineOperatorMethods(IOBlockStorageDevice)
         '-I', str(ramblock_cpp.parent),
         '-I', str(tree / '.cache/xnu-work/osfmk'),
     ]
-    flags = ['-include', str(osx_hdr), '-Wno-missing-designated-field-initializers', '-Wno-unused-but-set-global']
+    flags = ['-Wno-missing-designated-field-initializers', '-Wno-unused-but-set-global']
     for env_key, def_name in (
         ('UNIXNU_ROOT_OS_UUID', 'ICELAND_OS_VOLUME_UUID'),
         ('UNIXNU_ROOT_OS_SHA256', 'ICELAND_OS_IMAGE_SHA256'),
