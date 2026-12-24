@@ -454,17 +454,26 @@ def main():
     compile_from_record(c_rec, geni_spi_dir / 'GeniSpi.c', geni_obj, tree, ios_sdk,
                         extra=['-I', geni_spi_dir], is_cpp=False, werror=False)
 
-    # 6. Minimal iceland_power_probe dispatcher (strong extern "C"). Matches the real
-    #    chain IcelandLegacyDisplayProbe -> iceland_power_probe -> iceland_buttons_probe.
-    #    IcelandPlatformPower.cpp / IcelandSleep.cpp are NOT compiled. No stubs needed
-    #    for weak-import hooks (iceland_input_boost, native_touch_set_sink, etc.) — they
-    #    auto-resolve to null; native_touch_set_sink/native_buttons_set_sink are defined
-    #    by the touch/buttons probes above.
+    # 6. Minimal iceland_power_probe dispatcher + weak_import power-hook stubs (strong
+    #    extern "C"). Matches the real chain IcelandLegacyDisplayProbe -> iceland_power_probe
+    #    -> iceland_buttons_probe. IcelandCpuFreqProbe.cpp / IcelandSleep.cpp are NOT compiled
+    #    in the minimal iceland archives, yet IcelandTouchProbe.cpp:21/:451 weak-imports
+    #    iceland_input_boost and IcelandButtonsProbe.cpp:35-37/:408-412 weak-import the three
+    #    iceland_sleep_* hooks. weak_import does NOT auto-resolve to null on this static arm64e
+    #    link: the $auth_ptr$ia$ stubs force the linker to demand a real definition (kernel.log:
+    #    "Undefined symbols ... _iceland_input_boost / _iceland_sleep_*"). Inert strong stubs keep
+    #    the &sym / truthy guards passing while making the calls no-ops (no CPU boost on touch,
+    #    dark-charge disabled) — same pattern as the display script weak_import stub block.
     dispatcher_src = out / 'iceland_power_dispatcher.cpp'
     dispatcher_src.write_text(
+        '#include <stdint.h>\n'
         'extern "C" {\n'
         'void iceland_buttons_probe(void);\n'
         'void iceland_power_probe(void) { iceland_buttons_probe(); }\n'
+        'void iceland_input_boost(uint32_t ms) { (void)ms; }\n'
+        'bool iceland_sleep_is_dark_charge(void) { return false; }\n'
+        'bool iceland_sleep_try_enter_dark_charge(void) { return false; }\n'
+        'void iceland_sleep_exit_dark_charge(const char *reason) { (void)reason; }\n'
         '}\n')
     dispatcher_obj = out / 'iceland_power_dispatcher.o'
     compile_from_record(cxx_rec, dispatcher_src, dispatcher_obj, tree, ios_sdk,

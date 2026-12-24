@@ -332,12 +332,25 @@ def check_compiled_vtables(device, out_dir, suffix):
     else:
         print(f'INFO: net-ether-{suffix}.json absent; ShengEthernet vtable checks skipped')
 
-    # NativeHidInput / IOHIDDevice (vtable names discovered dynamically, as build_touch.py does)
+    # NativeHidInput / IOHIDDevice (vtable names discovered dynamically, as build_touch.py does).
+    # Object location differs by build layout: the macOS lab compiles under
+    # native-legacy-display/touch/, while the iPadOS 24A446 touch archive builds
+    # under iceland-touch-hid/ (archived member is NativeHidInput.late.o). Prefer
+    # the archived member in whichever layout is present; .o/.late.o carry an
+    # identical vtable (strip_mod_init only removes __DATA,__mod_init_func and
+    # globalizes __GLOBAL__sub_I_NativeHidInput.cpp).
     if fixture('hid-device').is_file():
         data, slots = load_abi(device, f'hid-device-{suffix}.json')
-        hid_obj = nld / 'touch/NativeHidInput.o'
-        if not hid_obj.is_file():
-            die(f'NativeHidInput: compiled object missing: {hid_obj}')
+        hid_candidates = [
+            tree_build / 'iceland-touch-hid' / 'NativeHidInput.late.o',
+            nld / 'touch' / 'NativeHidInput.late.o',
+            tree_build / 'iceland-touch-hid' / 'NativeHidInput.o',
+            nld / 'touch' / 'NativeHidInput.o',
+        ]
+        hid_obj = next((p for p in hid_candidates if p.is_file()), None)
+        if hid_obj is None:
+            die('NativeHidInput: compiled object missing (tried: '
+                + ', '.join(str(p) for p in hid_candidates) + ')')
         raw = hid_obj.read_bytes()
         found = object_symbols(raw)
         vtables = [n for n, _, k in found if n.startswith('__ZTV') and k != 1 and '9MetaClassE' not in n]
