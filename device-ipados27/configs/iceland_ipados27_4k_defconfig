@@ -23,4 +23,7 @@ CONFIG_XNU_OWNER_UNION_SYSTEMOS=y
 # Must not reuse the macOS Data UUID (0D5A03BA-A045-4978-B6C0-F38FEBD8EC96) or the sheng reference UUID.
 CONFIG_XNU_OWNER_DATA_VOLUME_UUID="ABB0858F-388E-435C-BEF9-D6BF20E7B64E"
 CONFIG_XNU_NATIVE_LEGACY_DISPLAY=y
-CONFIG_XNU_NATIVE_ADRENO=n
+# Phase 3: Adreno 840 kernel GPU driver (drivers/Adreno740 + staged IOAcceleratorES
+# bindings from ioaccelerator-base-abi-24A446.json; force-loaded by
+# build-xnu-4k-baseline.sh from build/adreno740/libAdreno740.a).
+CONFIG_XNU_NATIVE_ADRENO=y

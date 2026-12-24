@@ -456,20 +456,29 @@ def main():
 
     # 6. Minimal iceland_power_probe dispatcher + weak_import power-hook stubs (strong
     #    extern "C"). Matches the real chain IcelandLegacyDisplayProbe -> iceland_power_probe
-    #    -> iceland_buttons_probe. IcelandCpuFreqProbe.cpp / IcelandSleep.cpp are NOT compiled
-    #    in the minimal iceland archives, yet IcelandTouchProbe.cpp:21/:451 weak-imports
-    #    iceland_input_boost and IcelandButtonsProbe.cpp:35-37/:408-412 weak-import the three
-    #    iceland_sleep_* hooks. weak_import does NOT auto-resolve to null on this static arm64e
-    #    link: the $auth_ptr$ia$ stubs force the linker to demand a real definition (kernel.log:
-    #    "Undefined symbols ... _iceland_input_boost / _iceland_sleep_*"). Inert strong stubs keep
-    #    the &sym / truthy guards passing while making the calls no-ops (no CPU boost on touch,
-    #    dark-charge disabled) — same pattern as the display script weak_import stub block.
+    #    -> iceland_buttons_probe. Phase 3: the backlight probe call is relocated here as
+    #    well — macOS IcelandPlatformPower.cpp:238 calls iceland_backlight_probe() inside
+    #    iceland_power_probe (declared :30), and IcelandPlatformPower.cpp is NOT compiled in
+    #    the iceland archives (its strong iceland_power_probe would collide with this
+    #    dispatcher), so this dispatcher is the faithful call site. The strong definition
+    #    lives in the display archive's IcelandBacklight.late.o (both archives -force_load);
+    #    the probe early-returns unless boot-arg backlight=1 (IcelandBacklight.cpp:673-676),
+    #    so it is inert without the arg. IcelandCpuFreqProbe.cpp / IcelandSleep.cpp are NOT
+    #    compiled in the minimal iceland archives, yet IcelandTouchProbe.cpp:21/:451
+    #    weak-imports iceland_input_boost and IcelandButtonsProbe.cpp:35-37/:408-412
+    #    weak-import the three iceland_sleep_* hooks. weak_import does NOT auto-resolve to
+    #    null on this static arm64e link: the $auth_ptr$ia$ stubs force the linker to demand
+    #    a real definition (kernel.log: "Undefined symbols ... _iceland_input_boost /
+    #    _iceland_sleep_*"). Inert strong stubs keep the &sym / truthy guards passing while
+    #    making the calls no-ops (no CPU boost on touch, dark-charge disabled) — same pattern
+    #    as the display script weak_import stub block.
     dispatcher_src = out / 'iceland_power_dispatcher.cpp'
     dispatcher_src.write_text(
         '#include <stdint.h>\n'
         'extern "C" {\n'
         'void iceland_buttons_probe(void);\n'
-        'void iceland_power_probe(void) { iceland_buttons_probe(); }\n'
+        'void iceland_backlight_probe(void);\n'
+        'void iceland_power_probe(void) { iceland_buttons_probe(); iceland_backlight_probe(); }\n'
         'void iceland_input_boost(uint32_t ms) { (void)ms; }\n'
         'bool iceland_sleep_is_dark_charge(void) { return false; }\n'
         'bool iceland_sleep_try_enter_dark_charge(void) { return false; }\n'

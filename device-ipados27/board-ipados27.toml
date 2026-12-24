@@ -20,9 +20,10 @@ lba_bytes = 4096
 
 [components]
 # Phase 1 minimal bootable loop: 4K kernel + UFS + GOP soft rendering.
-# AdrenoFirmware/AdrenoPM4/ArmSmmu4K come back with Phase 3 (Adreno 840).
 # Phase 2: ShengHidInput + QcomGeniSpi for the touch/HID/buttons archive
 # (ShengNovatekTouch rides along as a catalog dependency, mirroring fuxi).
+# Phase 3: ArmSmmu4K/AdrenoFirmware/AdrenoPM4 for the Adreno 840 kernel GPU
+# driver (mirroring the macOS board.toml component order).
 include = [
   "ArmDTPlatform",
   "ArmCpu",
@@ -34,6 +35,9 @@ include = [
   "VerifiedRoot",
   "QcomGeniSpi",
   "ShengHidInput",
+  "ArmSmmu4K",
+  "AdrenoFirmware",
+  "AdrenoPM4",
 ]
 
 [kernel]
@@ -50,6 +54,9 @@ archives = [
   "component:AppleKeyStoreState",
   "build-iceland-source-storage.py",
   "build-iceland-legacy-display-24A446.py",
+  # Phase 3: Adreno 840 KMD archive (build/adreno740/libAdreno740.a), force-loaded
+  # by build-xnu-4k-baseline.sh when CONFIG_XNU_NATIVE_ADRENO=y.
+  "build-iceland-adreno840.py",
   "device:scripts/build-iceland-touch-24A446.py",
   "build-fileset-release-reference.py --tree . --lto",
 ]
@@ -231,6 +238,21 @@ kernel_args = [
   "offline-legacy-transfer=1",
   "offline-legacy-cpu-present=1",
   "offline-legacy-phase=4",
+  # Phase 3: Adreno 840 kernel GPU + DPU 13.0 direct-scan preparation.
+  # offline-legacy-* GOP params stay until DPU direct scanout is verified on
+  # hardware; dpu-ubwc=2 is deferred to the hardware gate round.
+  "offline-mobile-graphics-load=1",
+  "offline-mobile-graphics-client=1",
+  "gpu-power=9",
+  "gpu-metal=1",
+  "gpu-dcvs=1",
+  "gpu-addon=1",
+  "dpu-scanout=2",
+  "dpu-vblank=1",
+  "vsync=120",
+  "fb-gpu=1",
+  "fb-bgra=1",
+  "backlight=1",
   "offline-key-events=1",
   "offline-hid-input=1",
   "offline-hid-home=1",

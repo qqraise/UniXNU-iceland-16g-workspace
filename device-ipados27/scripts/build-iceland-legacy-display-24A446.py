@@ -4,6 +4,12 @@
 Phase 1 (minimal bootable loop): produces build/native-legacy-display/libNativeLegacyDisplay.late.a
 and build-report.json consumed by build-xnu-4k-baseline.sh when CONFIG_XNU_NATIVE_LEGACY_DISPLAY=1.
 
+Phase 3 (display bring-up): the same archive also carries IcelandDpuDirect.o (DPU direct-out
+engine, boot-arg dpu-direct=1), IcelandBacklight.late.o (dual KTZ8869 backlight, boot-arg
+backlight=1) and dp/IcelandDp.o (DisplayPort link driver, boot-args icedp*), all inert until
+their hardware path runs. The backlight probe call site lives in build-iceland-touch-24A446.py's
+generated iceland_power_probe dispatcher (IcelandPlatformPower.cpp is not compiled here).
+
 Backend source: tree/drivers/GopFramebuffer/NativeLegacyDisplay.cpp compiled in place, as-is —
 no power-word patching (the upstream pin already carries the 24A446 request word
 {1,0,0,1,1,{}} at announcePoweredByFirmware; the macOS-only {0,1,0,1,1,{}} variant is not applied).
@@ -15,6 +21,7 @@ import os
 import shutil
 import struct
 import subprocess
+import sys
 from pathlib import Path
 
 DEVICE_DEFAULT = Path(__file__).resolve().parents[1]
@@ -536,12 +543,18 @@ extern "C" int native_ufs_store_readv(const NativeUfsStoreRun *runs, uint32_t co
  * kernel link fails with undefined _<name> (run 8/9 kernel.log undefined-symbol block). */
 extern "C" void iceland_power_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 extern "C" void iceland_power_log(const char *fmt, ...) {}
-extern "C" void iceland_adreno840_irq_diag(uint32_t out[6]) {for (int i = 0; i < 6; ++i) out[i] = 0;}
+/* iceland_adreno840_irq_diag / iceland_adreno840_probe are NOT stubbed: with
+ * CONFIG_XNU_NATIVE_ADRENO=y (Phase 3 步骤 1) libAdreno740.a is -force_load'd and
+ * IcelandGpuPower.o strong-defines both (nm: T _iceland_adreno840_irq_diag,
+ * T _iceland_adreno840_probe); keeping the Phase 1 stubs would collide as duplicate
+ * strong symbols at kernel link. The macOS display script likewise does not stub them. */
 /* native_keystore_probe is NOT stubbed: KeyStoreProbe.cpp defines it (C++ linkage). */
 extern "C" void minimal_appleacm_probe(void) {}
 extern "C" void sheng_software_aes_probe(void) {}
 extern "C" void sheng_ethernet_probe(void) {}
-extern "C" void iceland_adreno840_probe(void) {}
+/* native_soft_gpu_probe stays stubbed: NativeSoftGpu.cpp (the soft-gpu=1 stub driver)
+ * is compiled by the macOS display script but by no ipados27 archive; the probe's
+ * extern "C" ref (IcelandLegacyDisplayProbe.cpp:558/:795) needs this strong def. */
 extern "C" void native_soft_gpu_probe(void) {}
 /* iceland_hid_probe / iceland_touch_probe / iceland_power_probe are NOT stubbed here:
  * build-iceland-touch-24A446.py's libIcelandTouchHid.a strong-defines all three
@@ -554,63 +567,41 @@ extern "C" void iceland_wifi_probe(void) {}
 extern "C" void iceland_bluetooth_probe(void) {}
 extern "C" void iceland_video_probe(void) {}
 extern "C" void iceland_camera_init(void) {}
-/* weak_import probe hooks (IcelandLegacyDisplayProbe.cpp:21/:28): strong defs resolve the
- * weak-undefined refs (weak_import does NOT help on a static macOS link) and satisfy the
- * `&sym` guards at probe :168 (backlight) and :924 (dp_init). Inert no-ops. */
-extern "C" void iceland_backlight_display_power(bool on) {(void)on;}
-extern "C" void iceland_dp_init(void) {}
+/* wcd939x DP audio codec bridge — IcelandDp.c:288-291 non-weak externs (refs: rd :807,
+ * wr :815/:820, close :832, open :846). macOS defines these in power/IcelandSuperVooc.cpp
+ * (GPIO 44/45 open-drain I2C), which is not compiled in the iceland archive set. Inert
+ * failure answers: rc != 0 -> i2c_open() logs "wcd939x open failed" and every DP caller
+ * (:1091/:1106/:1151/:1480/:1666) skips the codec path gracefully. */
+extern "C" int iceland_wcd939x_dp_open(uint8_t *outSavedPage) { (void)outSavedPage; return -1; }
+extern "C" int iceland_wcd939x_dp_rd(uint16_t reg, uint8_t *out) { (void)reg; (void)out; return -1; }
+extern "C" int iceland_wcd939x_dp_wr(uint16_t reg, uint8_t val) { (void)reg; (void)val; return -1; }
+extern "C" void iceland_wcd939x_dp_close(void) {}
+/* dp weak_import USB hooks (IcelandDp.c:285-286, guarded refs :943-948): the real defs
+ * live in usb/IcelandDwc3.cpp:1335/1339, which no ipados27 archive compiles. weak_import
+ * does NOT auto-resolve on this static arm64e link (same $auth_ptr$ia$ pattern as the
+ * touch dispatcher), so inert strong stubs are required: ss_held -> 0 mirrors the real
+ * gQmpPhyUp==0 state (QMP PHY down -> dp skips the USB-release path), release -> no-op. */
+extern "C" int iceland_usbh_ss_held(void) { return 0; }
+extern "C" void iceland_usb_release_qmp_for_dp(void) {}
+/* The Phase 1 stubs iceland_backlight_display_power / iceland_dp_init are REMOVED: the real
+ * drivers are now in this archive (IcelandBacklight.cpp:656 extern "C" / IcelandDp.c:4219 C
+ * strong defs), so the probe's weak_import refs (IcelandLegacyDisplayProbe.cpp:21/:28) and
+ * their `&sym` guards (:168/:924) resolve against them at kernel link. weak_import does NOT
+ * auto-resolve on a static arm64e link — a strong def is what satisfies the guards. */
 
-/* Phase 1 display-stack inert stubs — resolves the 42-symbol undefined block in the run 8/9
- * kernel.log (56 refs NativeLegacyDisplay.late.o, 19 refs IcelandLegacyDisplayProbe.o,
- * 6 refs NativeKeyStoreEvents.late.o, 1 ref libIcelandSourceStorage.a). Signatures mirror the
- * weak_import declarations exactly: NativeLegacyDisplay.cpp :63-67/:305-326/:331/:2682,
- * NativeKeyStoreEvents.cpp :50-51/:78, NativeGpuTrace.h :36-37, NativeRamBlock.cpp :28.
- * gpuWrote (:1042-1215) treats a DEFINED fence interface as CPU-only completion: the absent-
- * driver branch (:1055-1058) returns true immediately, so the fence stubs return TRUE with
- * zeroed outputs (submitted=retired=0 -> fenceCaptured -> globalDone=true -> ready -> true at
- * :1195). Returning false would defer forever at callers :1278/:1920/:1952 and stall the
- * display pipeline. All stubs are extern "C" (unmangled) to match the weak_import refs. */
-struct NativeAdrenoFenceInfoStub {
-    uint32_t global_submitted;
-    uint32_t global_retired;
-    uint32_t ring_done[2];
-    uint32_t surf_target[2];
-    uint32_t recovery_epoch;
-    uint32_t detail_state;
-    uint32_t flags;
-};
-extern "C" bool native_adreno_surface_fence(uint64_t first_pa, uint64_t mid_pa, uint64_t last_pa,
-                                            NativeAdrenoFenceInfoStub *info) {
-    (void)first_pa; (void)mid_pa; (void)last_pa;
-    if (info) *info = NativeAdrenoFenceInfoStub{};
-    return true;
-}
-extern "C" bool native_adreno_both_rings_fences(uint32_t *r0_sub, uint32_t *r0_hw, uint32_t *r1_sub, uint32_t *r1_hw) {
-    *r0_sub = 0; *r0_hw = 0; *r1_sub = 0; *r1_hw = 0;
-    return true;
-}
-extern "C" bool native_adreno_fences(uint32_t *submitted, uint32_t *retired) {
-    *submitted = 0; *retired = 0;
-    return true;
-}
-extern "C" bool native_adreno_fences_detail(uint32_t *submitted, uint32_t *retired, uint32_t *detail) {
-    *submitted = 0; *retired = 0;
-    detail[0] = 0; detail[1] = 0; detail[2] = 4;
-    return true;
-}
-/* ring_done_lockfree: sole call site (:1080-1083) is gated !known && detail_state==1 —
- * unreachable once surface_fence reports known. Returning true with lfEpoch=0 could spuriously
- * match e1SurfEpoch==0 and flip lockFreeOnly; false is the honest inert answer. */
-extern "C" bool native_adreno_ring_done_lockfree(uint32_t ring_done[2], uint32_t *recovery_epoch) {
-    (void)ring_done; (void)recovery_epoch;
-    return false;
-}
-extern "C" void native_adreno_register_display_wake(void (*cb)(void *), void *ctx) { (void)cb; (void)ctx; }
-extern "C" void native_adreno_arm_display_watch(uint32_t r0_target, uint32_t r1_target, uint32_t global_target, bool use_surface) {
-    (void)r0_target; (void)r1_target; (void)global_target; (void)use_surface;
-}
-extern "C" void native_adreno_disarm_display_watch(void) {}
-extern "C" void native_adreno_scanout_released(void) {}
+/* The Phase 1 fence/watch/trace inert stubs (native_adreno_surface_fence,
+ * native_adreno_both_rings_fences, native_adreno_fences, native_adreno_fences_detail,
+ * native_adreno_ring_done_lockfree, native_adreno_register_display_wake,
+ * native_adreno_arm_display_watch, native_adreno_disarm_display_watch,
+ * native_adreno_scanout_released, native_gpu_trace_enabled, native_gpu_trace_record) are
+ * REMOVED: the real Adreno 840 archive (libAdreno740.a — NativeAdrenoSubmit.o /
+ * NativeAdrenoPublish.o) is force-loaded into the same kernel link
+ * (CONFIG_XNU_NATIVE_ADRENO=y) and strong-defines all 11; keeping the stubs caused 11
+ * duplicate-symbol link errors (phase3-build3). The display code's weak_import refs
+ * (NativeLegacyDisplay.cpp :307-311, NativeGpuTrace.h :36-37) resolve against them, and the
+ * NativeAdrenoSurfaceFenceInfo layouts match exactly (NativeLegacyDisplay.cpp :298-306 ==
+ * NativeAdrenoSubmit.h :22-30). weak_import does NOT auto-resolve on a static arm64e link —
+ * the archive's strong defs are what satisfies the `&sym` guards. */
 /* UBWC companion hooks: ready=false skips the companion path (:1001); matches=true keeps a
  * wired direct slot treated fresh (:966-967 stale = &sym && !sym(...) -> false); retain=false
  * is unreachable behind ready=false. */
@@ -626,11 +617,10 @@ extern "C" bool native_dpu_ubwc_companion_matches(uint64_t anchor_pa, const IOMe
     (void)anchor_pa; (void)comp_desc; (void)cur_active;
     return true;
 }
-/* GPU trace: enabled=0 keeps note()/gpuTraceEvent() off (:498, NativeGpuTrace.h:43); record no-op. */
-extern "C" int native_gpu_trace_enabled(void) { return 0; }
-extern "C" void native_gpu_trace_record(uint32_t event, uint32_t pid, const uint64_t *values, uint32_t count) {
-    (void)event; (void)pid; (void)values; (void)count;
-}
+/* GPU trace hooks (native_gpu_trace_enabled / native_gpu_trace_record) are REMOVED with the
+ * fence stubs above: NativeAdrenoPublish.o in libAdreno740.a strong-defines both, so the
+ * weak_import refs (NativeGpuTrace.h :36-37, consumed at NativeLegacyDisplay.cpp :498/:596)
+ * resolve against the real archive. */
 /* AppleKeyStoreState predicates: -1 = mode unavailable -> callers fall through to the
  * non-macOS default false (NativeKeyStoreEvents.cpp:157-176), matching the file's own
  * weak-default pattern (:52-80 return -1). call_detail is a no-op observer (:1235). */
@@ -688,13 +678,37 @@ extern "C" int sheng_boot_watchdog_policy(void *, uint64_t) { return 0; }
     make_late(objcopy, aks_obj, aks_late, 'NativeKeyStoreEvents.cpp')
     compile_cpp(pkg / 'KeyStoreProbe.cpp', out / 'KeyStoreProbe.o')
 
-    # 6. Archive into libNativeLegacyDisplay.late.a + emit build-report.json
+    # 6. Phase 3 display-stack drivers (boot-arg gated, inert until their hardware path runs):
+    #    IcelandDpuDirect.cpp (dpu-direct=1 + panel match), dual KTZ8869 backlight
+    #    (backlight=1; LidClamshell.h is header-only, from the sheng clone), and the
+    #    DisplayPort link driver dp/IcelandDp.c via build_dp.py (icedp*). DpuDirect has no
+    #    static-init symbol; the backlight does (__GLOBAL__sub_I_IcelandBacklight.cpp renamed
+    #    iceland_backlight_static_init, IcelandBacklight.cpp:56) — make_late globalizes it
+    #    exactly as macOS build_power.py does, and the probe body calls
+    #    iceland_backlight_static_init() explicitly (IcelandBacklight.cpp:677).
+    dpu_src = pkg / 'IcelandDpuDirect.cpp'
+    compile_cpp(dpu_src, out / 'IcelandDpuDirect.o', ('-Oz', '-I', str(pkg)))
+
+    power_dir = pkg / 'power'
+    sheng_pkg = device.parent / 'UniXNU-sheng' / 'package'
+    require((sheng_pkg / 'LidClamshell.h').is_file(), f'Missing sheng header: {sheng_pkg / "LidClamshell.h"}')
+    bl_o = out / 'IcelandBacklight.o'
+    bl_late = out / 'IcelandBacklight.late.o'
+    compile_cpp(power_dir / 'IcelandBacklight.cpp', bl_o, ('-I', str(power_dir), '-I', str(sheng_pkg)))
+    make_late(objcopy, bl_o, bl_late, 'IcelandBacklight.cpp')
+
+    sys.path.insert(0, str(pkg / 'dp'))
+    from build_dp import build_dp_objects
+    dp_objs = build_dp_objects(tree=tree, pkg=pkg, out=out, require=require, run=run)
+
+    # 7. Archive into libNativeLegacyDisplay.late.a + emit build-report.json
     archive = out / 'libNativeLegacyDisplay.late.a'
     archive.unlink(missing_ok=True)
     archive_objs = [
         disp_late, out / 'original-bindings.o', out / 'original-addresses.o',
         out / 'IcelandLegacyDisplayProbe.o', out / 'LegacyDisplaySupport27.o', gop_late,
         out / 'KeyStoreProbe.o', aks_late,
+        out / 'IcelandDpuDirect.o', bl_late, *dp_objs,
     ]
     run(['xcrun', 'ar', 'rcs', str(archive), *map(str, archive_objs)])
 
@@ -704,6 +718,9 @@ extern "C" int sheng_boot_watchdog_policy(void *, uint64_t) { return 0; }
         gop_dir / 'NativeScanReturn.h', gop_dir / 'NativeSnapshotPin.h', gop_dir / 'NativeTimedPresent.h',
         gop_dir / 'NativeGpuTrace.h', gop_dir / 'NativeDpuBackend.h',
         probe_src, abi_path, pkg / 'KeyStoreProbe.cpp', aks_src,
+        dpu_src, pkg / 'power/IcelandBacklight.cpp', sheng_pkg / 'LidClamshell.h',
+        pkg / 'dp/build_dp.py', pkg / 'dp/IcelandDp.c',
+        pkg / 'dp/iceland_dp_link.h', pkg / 'dp/iceland_dp_modes.h',
     ]
 
     def rel(p: Path) -> str:

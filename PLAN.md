@@ -196,25 +196,25 @@
 > **阶段目标**：启用 **Adreno 840 (`chip_id 0x44050a31`, `gen8_2_1`)** 内核 KMD 与用户态 Metal 渲染栈，并恢复 **DPU 13.0 120 Hz UBWC 直扫与双 `KTZ8869` 背光**，实现 `backboardd` / SpringBoard 流畅硬件合成与横竖屏旋转。
 
 ### 6.1 闭源 GPU 固件与配置恢复
-- [ ] 准备并强校验 4 个 OPD2513 Adreno 840 固件（`inputs/gpu-fw/`，由 `./scripts/check-inputs.sh` 校验 SHA-256）：
+- [ ] 准备并强校验 4 个 OPD2513 Adreno 840 固件（`inputs/gpu-fw/`，由 `./scripts/check-inputs.sh` 校验 SHA-256）——**待真机**：当前为 256B 占位（SHA 不匹配），文件级门禁经 `ICELAND_GPU_FW_OPTIONAL=1` 走零长 fallback（GPU 探针运行时惰性，严格 `unixnu build kernel` 仍强制 SHA-256）；真机就绪后从设备 `vendor:/firmware/` 拉取：
   - `gen80200_gmu.bin`、`gen80200_sqe.fw`、`gen80200_aqe.fw`、`gen80200_zap.mbn`
-- [ ] 在 `iceland_ipados27_4k_defconfig` 开启 `CONFIG_XNU_NATIVE_ADRENO=y`。
-- [ ] 在 `board-ipados27.toml` `[components]` 恢复 **`ArmSmmu4K`**、**`AdrenoFirmware`**、**`AdrenoPM4`**，并按所选用户态路线加入 **`NativeMetal`**（路线 A）或 **`AdrenoMetal`**（路线 B）。
+- [x] 在 `iceland_ipados27_4k_defconfig` 开启 `CONFIG_XNU_NATIVE_ADRENO=y`。
+- [x] 在 `board-ipados27.toml` `[components]` 恢复 **`ArmSmmu4K`**、**`AdrenoFirmware`**、**`AdrenoPM4`**（内核侧完成）；用户态 **`NativeMetal`**（路线 A）/ **`AdrenoMetal`**（路线 B）待 §6.3 在 Gate 3.1 真机轮决策后加入。
 
 ### 6.2 内核 Adreno 840 KMD 重绑 `24A446` (`IOAcceleratorES`)
-- [ ] **改造 `package/build-iceland-adreno840.py`**（对照上游 `UniXNU/scripts/build-adreno740-accelerator.py` 第 41–56 行）：
-  - [ ] **ABI JSON 切换**：将 `scripts/data/ioaccelerator-base-abi-26C5035r.json` 切换为上游已内置的 **`scripts/data/ioaccelerator-base-abi-24A446.json`**。
-  - [ ] **基类与 vtable 切换**：
-    - macOS `26C5035r` 基类为 `IOGraphicsFamily::IOAccelerator`（`mangled = '13IOAccelerator'`，`virtual_entries == 272`）；
-    - iPadOS `24A446` 基类改为 **`IOGPUFamily::IOAcceleratorES`**（`mangled = '15IOAcceleratorES'`，`virtual_entries == 168`，同步更新 `instance_bytes` 断言与构造函数/析构函数/MetaClass 符号绑定）。
-  - [ ] **保留现有 Adreno 840 硬件 KMD**：直接复用 `package/adreno840/` 全部已实机验证源码（`IcelandGmu.c`、`IcelandHfi.c`、`IcelandCmdDb.c`、`NativeAdrenoCpInit.cpp`、`NativeAdrenoGpuContext.cpp`、`NativeAdrenoIrq.cpp`、`NativeAdrenoRing.cpp`、`NativeAdrenoTimer.cpp`、`IcelandGpuPower.cpp`）。
-- [ ] **合入 iOS/iPadOS GPU 沙盒与时序 XNU 补丁**：
-  - [ ] 参考 `UniXNU-fuxi/patches/xnu/fuxi-adreno-sandbox.patch`（放行沙盒进程访问 GPU 服务与着色器缓存目录）；
-  - [ ] 参考 `ace6t-ios27/board/patches/xnu/ace6t-gpu-before-render-server.patch`（确保 `IOAcceleratorES` 在 `backboardd` 启动前完成发布，防止冷启退回 CPU 软渲染）。
+- [x] **改造 `package/build-iceland-adreno840.py`**（对照上游 `UniXNU/scripts/build-adreno740-accelerator.py` 第 41–56 行）——已完成（overlay `device-ipados27/package/`，经 `apply-phase1-fixes.sh` 同步至 clone，构建 #5 实跑通过）：
+  - [x] **ABI JSON 切换**：已切换为 `scripts/data/ioaccelerator-base-abi-24A446.json`（168 虚拟槽，`kernelcache_sha256` `38e6d9fa...`，断言 `instance_bytes==136 and virtual_entries==168`）。
+  - [x] **基类与 vtable 切换**：基类已改为 **`IOGPUFamily::IOAcceleratorES`**（`mangled = '15IOAcceleratorES'`，`virtual_entries == 168`）；`instance_bytes` 断言、构造/析构/MetaClass 符号绑定同步更新；5 个 stub 经内联 `IcelandAdrenoStubs.c` 追加进 `objects`（搭 `libAdreno740.a` 强符号链接，解决 `weak_import` + `&sym != nullptr` 守卫在静态 arm64e 链接下不自动解析的问题）。
+  - [x] **保留现有 Adreno 840 硬件 KMD**：`package/adreno840/` 全部 9 个已实机验证源码（`IcelandGmu.c`、`IcelandHfi.c`、`IcelandCmdDb.c`、`NativeAdrenoCpInit.cpp`、`NativeAdrenoGpuContext.cpp`、`NativeAdrenoIrq.cpp`、`NativeAdrenoRing.cpp`、`NativeAdrenoTimer.cpp`、`IcelandGpuPower.cpp`）直接复用，构建 #5 归档 37 对象 → `libAdreno740.a`（3,101,824 B）。
+- [x] **合入 iOS/iPadOS GPU 沙盒与时序 XNU 补丁**——**无需新增移植**（步骤 4 结论，已核实）：
+  - [x] fuxi `fuxi-adreno-sandbox.patch` 的全部 hunk 已被工作区 `device-ipados27/patches/xnu-12377/zzzz-sheng-ipados27-bringup.patch` 覆盖（同上下文 `@@ -4391`/`@@ -4407` 扩展 `native_sandbox_grant`、`native_kobj_map_grant`、`native_pmap_user_mappings`；构建产物源码实测三符号齐备）；另有 `zzw`/`zzwb`（IOUserClient 沙盒放行 + set-properties 放行）在系列第 88–89 位。
+  - [x] `ace6t-gpu-before-render-server` 时序（`IOAcceleratorES` 先于 `backboardd` 发布）：ace6t 仓库不在工作区，但 fuxi（同为 24A446）亦无此补丁——其时序由共享系列覆盖：`offline-native-gpu-broker.patch`（`bsd_init` 极早期 `native_offline_gpu_publish()`，实测已在构建源码 L975–976）+ `zzy-native-gpu-addon-mount` + `zzyc-owner-skip-launch-constraints`；kernel_args 与 fuxi 一致（`fb-gpu=1`/`gpu-power=9`/`gpu-metal=1`/`gpu-dcvs=1`/`gpu-addon=1`）。若真机轮出现冷启软渲染回退，再按 fuxi `LegacyDisplayProbe.cpp` 派生补丁。
 
 ### 6.3 用户态 Metal 渲染栈（双路线决策与实施）
 
 > **关键差异提示**：`mzakamin-hub/iceland-gpu-userland` 明确记录了 iPadOS 与 macOS 的服务名差异——iPadOS 用户态默认对接 **`IOAcceleratorES`**（macOS 才改为 `AGXAccelerator`），切勿混入 macOS-only 服务名补丁。
+>
+> **进度（2026-12-24）**：本节整体**推迟至真机轮**——路线决策（A：`UniXNU/NativeMetal` pin `d5cb370`→`7b8620c` + a8xx XML，首选；B：Turnip + AdrenoMetal + mzakamin A840，保底）待 Gate 3.1 真机 KMD/GMU 上电验证后确定；内核侧 KMD（§6.2）已就绪，用户态未接入前 GPU 探针经 `ICELAND_GPU_FW_OPTIONAL=1` 零长 fallback 保持惰性。
 
 - [ ] **优先路线 A：`UniXNU/NativeMetal`（零 Vulkan / 零 LLVM，长期主力）**
   - [ ] 基于 `UniXNU/NativeMetal` 最新主线，检入/合并社区 **Gen8 / A8XX 与 iOS 修复 PR**（`PR #95` GPU A2D 旋转与 iOS 修复、`PR #97/#99/#104/#106` `NmGpuProfile` 解耦、Gen8 IR3 编译器、A8XX PM4 发射器）。
@@ -226,8 +226,8 @@
   - [ ] 启用 Universal FAT（`arm64 + arm64e`）运行时及横屏 `MTLTextureDescriptor.rotation` 优化，确保原生 `arm64e` 系统进程与 `arm64` 第三方 3D App 均可运行。
 
 ### 6.4 恢复 DPU 13.0 硬件直扫与双 `KTZ8869` 背光
-- [ ] 在显示构建脚本中恢复编译 **`package/IcelandDpuDirect.cpp`**（DPU 13.0 硬件直扫 / 120 Hz VSync / UBWC）和 **`package/power/IcelandBacklight.cpp`**（双 `KTZ8869` QUP3 SE1/SE2 I2C → `AppleARMBacklight`）。
-- [ ] `board-ipados27.toml` `kernel_args` 追加（先不开 `dpu-ubwc` 验证线性直扫，通过后再逐步打开 UBWC）：
+- [x] 在显示构建脚本中恢复编译 **`package/IcelandDpuDirect.cpp`**（DPU 13.0 硬件直扫 / 120 Hz VSync / UBWC）和 **`package/power/IcelandBacklight.cpp`**（双 `KTZ8869` QUP3 SE1/SE2 I2C → `AppleARMBacklight`）——已完成（步骤 3）：`IcelandBacklight.o` 直接编译入显示 archive；backlight 探针调用 relocated 至触控脚本生成的 `iceland_power_probe` dispatcher（`IcelandPlatformPower.cpp` 不在显示 archive 编译）；`IcelandDpuDirect.cpp` 以 `('-Oz','-I',pkg)` 编译；保留 stub：`native_ufs_dpu_map/state`、`native_soft_gpu_probe`、`iceland_power_log`；inert stub：`iceland_usbh_ss_held`→0、`iceland_usb_release_qmp_for_dp`、4× `_iceland_wcd939x_dp_{open,close,rd,wr}`→-1；Phase 1 fence/watch/trace 11 个 stub 已移除（adreno archive force-load 强定义）。运行时门禁：`iceland_dpu_direct_start` 需 `dpu-direct=1` + panel 匹配（`panel_pa==0xfc800000`、`3392x2400`、`stride=13568`）；`iceland_backlight_probe` 需 `backlight=1`（已在 kernel_args）。
+- [x] `board-ipados27.toml` `kernel_args` 追加（先不开 `dpu-ubwc` 验证线性直扫，通过后再逐步打开 UBWC）——已完成（45 项含全部 §6.4 所列；`dpu-direct=1` 与 `dpu-ubwc=2` 推迟至真机轮）：
   - `"offline-mobile-graphics-load=1"`, `"offline-mobile-graphics-client=1"`, `"gpu-power=9"`, `"gpu-metal=1"`, `"gpu-dcvs=1"`, `"gpu-addon=1"`, `"dpu-scanout=2"`, `"dpu-vblank=1"`, `"vsync=120"`, `"fb-gpu=1"`, `"fb-bgra=1"`, `"backlight=1"`（稳定后再试 `"dpu-ubwc=2"`）。
 
 ### 6.5 Phase 3 验收关卡（Gate 3.1 ~ Gate 3.4）
@@ -235,6 +235,18 @@
 - [ ] **Gate 3.2（首帧硬件渲染与 Fence 回收）**：`backboardd` / SpringBoard 加载用户态 Metal bundle 并完成渲染提交，fence 正常 retire（0 GPU hang / SMMU page fault）。
 - [ ] **Gate 3.3（交互、旋转与背光）**：桌面 120Hz 滑动、毛玻璃模糊、控制中心亮度调节（双 `KTZ8869`）与横竖屏旋转均无花屏或死锁。
 - [ ] **Gate 3.4（应用与长稳）**：Safari WebGL 与至少一款第三方 3D IPA/Metal 基准连续运行 10 分钟以上无重启，空闲时 GPU 按 DCVS 回落低频。
+
+### 6.6 Phase 3 进度记录（2026-12-24：文件级门禁全绿，待真机）
+
+> 步骤 1–4 + 文件级门禁步骤 6 已完成并通过；Gate 3.1–3.4 与 §6.3 用户态路线决策需真机 `iceland`（OPD2513）。
+
+- [x] **构建 #5 通过（exit 0）**：`ICELAND_GPU_FW_OPTIONAL=1 bash scripts/build-opensource-ipados27.sh` 重链 kernel 成功——`kernel.macho` sha256 `a02bcc3d7b3c9a9beaba0b1372b78f7ad344a788cf363b9ae50ba7ebe34b5bd3`（25,709,336 B，native-only，MH_EXECUTE）。
+- [x] **untyped-PAC 根因修复**：`build-iceland-adreno840.py` 的 `compile_c` 在强制 C 模式回放 C++ recipe 时丢弃 `-mkernel`（该 flag 选择内核 PAC 调用约定：间接调用经 x17 认证 → typed `blraa`）。修复后 `ArmSmmu4KLive.c` 52 个 `blraa`、0 个 `blraaz`；kernel.macho untyped PAC 206 → **10**。剩余 10 个 `blraaz` 全部为 XNU 本体符号（`_dummy_putc`、`_lt_trylock_thread`、`_alternate_debugger_enter`、`_cluster_iodone_finish`、5× `_decmpfs_*`、`_sysctl_test_handler`），与同一上游 XNU 12377 构建的 macOS 参考内核（`checkouts/UniXNU/out/iceland/macos-27.3-26C5035r/`）**逐符号完全一致**——属上游有意的 untyped-PAC 调用点，非移植缺陷，勿"修复"。
+- [x] **`check-undef.py`（build #5）**：OK，exit 0（15 archives、80,991 kernel symbols、0 missing strong/weak；1246 条 duplicate 为 INFO 级，系两个有意的 corecrypto 变体之间）。
+- [x] **`check-pac.py` 24A446 全量门禁（build #5）**：exit 0——586 vtable 槽、211 re-hash discriminator、**168/168 AGXAccelerator 槽**（kernelcache `38e6d9fa5f78`）、0 untyped PAC 指针。门禁判别器以 kernelcache 为准（非名字哈希重算）：`word = 0x8011<<48 | disc(bits32–47) | (target − 0xfffffe0007004000)`；编译产物 word 高 16 位为 `0x8001`，故比较 discriminator 位（32–47）+ 低 32 位地址 sanity；已知 target（槽 0/1/7）fixture 交叉验证。
+- [x] **固件占位策略**：`inputs/gpu-fw/` 4 个 256B 占位 SHA 不匹配 EXPECTED_FIRMWARE；`ICELAND_GPU_FW_OPTIONAL=1` 时发出零长 fallback 符号（`_sym: .byte 0`、`_sym_size: .quad 0`），GPU 探针运行时惰性，strict 构建仍保留 SHA-256 门禁。真机就绪后从设备 `vendor:/firmware/`（OPD2513）拉取真实 blob 并过 `check-inputs.sh`。
+- [x] **可复现性**：a840 源码在 clone git 中 tracked（clean status）；overlay `package/adreno840/` 为空目录占位；overlay→clone 经 `scripts/apply-phase1-fixes.sh` 同步（overlay 脚本编辑后必须先同步再重建；adreno/display/touch 脚本 md5 与 clone 一致）。独立重跑归档：`--tree <tree> --device <clone>` + `ICELAND_GPU_FW_OPTIONAL=1` → 37 对象 → `libAdreno740.a`（3,101,824 B），firmware-stub=4/4 告警符合预期。
+- [ ] **待真机**：Gate 3.1–3.4；§6.3 Metal 路线 A/B 决策；真实 GPU 固件拉取；`dpu-direct=1`/`dpu-ubwc=2` 逐步打开。
 
 ---
 

@@ -13,6 +13,14 @@ export PATH="/opt/homebrew/opt/lld/bin:/opt/homebrew/opt/llvm/bin:/opt/homebrew/
 "$WS_ROOT/scripts/apply-phase1-fixes.sh"
 # Xcode 26.3 clang compatibility (same override as the macOS lab).
 export CCC_OVERRIDE_OPTIONS="# +-Wno-unknown-warning-option"
+# Phase 3 file-level gate: the real OPD2513 GPU blobs (vendor:/firmware/) are not
+# staged yet, so the Adreno archive's strict SHA-256 gate would block the whole
+# kernel link. Set ICELAND_GPU_FW_OPTIONAL=1 in the environment to embed zero-size
+# firmware fallbacks (GPU probe stays inert at runtime). Strict gate stays the
+# default; tighten this once real blobs land in inputs/gpu-fw/.
+if [ -n "${ICELAND_GPU_FW_OPTIONAL:-}" ]; then
+  export ICELAND_GPU_FW_OPTIONAL
+fi
 
 JOBS="${JOBS:-10}"
 DEVICE="$WS_ROOT/checkouts-ipados27/UniXNU-iceland"

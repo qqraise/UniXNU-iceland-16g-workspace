@@ -20,27 +20,36 @@ Two independent checks, both must pass:
      Adreno840, storage, key-store ...) for untyped PAC function pointers
      (paciza/blraaz/braaz code relocations and authenticated data pointers with
      diversity 0) which would panic across the XNU typed-PAC border.
+   - 24A446 only: verify every AGXAccelerator vtable slot against the
+     kernelcache's authoritative IOAcceleratorES signed method words (the
+     staged discriminators are not derivable from the mangled names the
+     relocations point at, so the kernelcache is the sole ground truth).
    - Verify build-report.json kernelcache hash when a report exists.
 
 Usage:
     scripts/check-pac.py [--tree TREE] [--device DEVICE] [--out OUT] [--profile P]
-                         [--abi-suffix S] [--unixnu U] [--fixtures-only] [PATH...]
+                         [--abi-suffix S] [--unixnu U] [--kernelcache K]
+                         [--fixtures-only] [PATH...]
 
-Defaults target the macOS 26C5035r lab.  For the iPadOS 27.0.1 24A446 Phase-1
-tree (minimal, legacy-display only) invoke with:
+Defaults target the macOS 26C5035r lab.  For the iPadOS 27.0.1 24A446 tree
+invoke with:
     --abi-suffix 24A446 \
     --device device-ipados27 \
     --unixnu checkouts-ipados27/UniXNU \
+    --tree checkouts-ipados27/UniXNU/out/iceland/ipados-27.0.1-24A446/iceland_ipados27_4k/tree \
     --profile checkouts-ipados27/UniXNU/profiles/os/ipados-27.0.1-24A446/profile.toml \
     --out checkouts-ipados27/UniXNU/out/iceland/ipados-27.0.1-24A446/iceland_ipados27_4k \
+    --kernelcache checkouts-ipados27/UniXNU/out/ipsw/24A446/kernelcache.decompressed \
     --ioaccel-virtual-entries 168
 Fixture-driven compiled-vtable checks (NativeAES, ShengEthernet, NativeHidInput,
 QcomDwc3) run only when their ABI fixture is present in the device package; the
-AGXAccelerator object check runs only when tree/build/adreno740 exists.  The
+AGXAccelerator 168-slot kernelcache gate runs only when tree/build/adreno740
+exists AND --kernelcache points at the decompressed kernelcache.  The
 NativeLegacyDisplay vtable check is always required.
 Exit code 0 = all checks passed, 1 = failure.
 """
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -298,7 +307,131 @@ def load_abi(device, filename):
     return data, slots
 
 
-def check_compiled_vtables(device, out_dir, suffix):
+def kernelcache_segments(data):
+    """Parse LC_SEGMENT_64 entries of a decompressed kernelcache Mach-O.
+
+    The 24A446 kernelcache carries no LC_SYMTAB and no section headers
+    (nsects=0 in every segment), so every address must be located by segment
+    only.  segname sits at command offset +8 (not +0).
+    """
+    magic, cputype, _, _, ncmds = struct.unpack_from('<5I', data, 0)
+    if magic != 0xfeedfacf:
+        die('kernelcache: not a 64-bit Mach-O')
+    segs, off = [], 32
+    for _ in range(ncmds):
+        cmd, size = struct.unpack_from('<2I', data, off)
+        if cmd == 0x19:  # LC_SEGMENT_64
+            va, vsz, fo, fsz = struct.unpack_from('<QQQQ', data, off + 24)
+            segs.append({
+                'name': data[off + 8:off + 24].rstrip(b'\0').decode('ascii', 'replace'),
+                'va': va, 'vsz': vsz, 'fo': fo, 'fsz': fsz,
+            })
+        off += size
+    if not segs:
+        die('kernelcache: no LC_SEGMENT_64 entries found')
+    return segs
+
+
+def find_base_abi(tree, unixnu, suffix):
+    """Locate ioaccelerator-base-abi-<suffix>.json (tree copy preferred)."""
+    for base in (tree / 'scripts/data', unixnu / 'scripts/data'):
+        p = base / f'ioaccelerator-base-abi-{suffix}.json'
+        if p.is_file():
+            return p
+    return None
+
+
+def check_agxaccelerator(acc_obj, tree, unixnu, suffix, kc_path):
+    """Phase-3 file-level gate: AGXAccelerator vtable vs kernelcache ground truth.
+
+    The staged discriminators are NOT derivable from the mangled names the
+    relocations point at (verified: 0/168 ptrauth_string_discriminator matches
+    against the compiled mangled names, and the adreno build script does no
+    discriminator patching), so the kernelcache's IOAcceleratorES signed method
+    words are the sole ground truth.  Validated word encoding, cross-checked
+    against the ABI fixture's known targets (slots 0/1 destructors, slot 7
+    getMetaClass, all inside __TEXT_EXEC):
+
+        word = 0x80xx<<48 | discriminator(bits 32-47) | (target - first_va)
+
+    with bit63 set, bit48 set and bits 49-50 clear.  Compiled upper16 is
+    0x8001 vs kernelcache 0x8011, so only the discriminator bits (plus word
+    shape) are compared; the low 32 bits are relocation-patched at link time.
+    """
+    fixture_path = find_base_abi(tree, unixnu, suffix)
+    if fixture_path is None:
+        die(f'AGXAccelerator: ioaccelerator-base-abi-{suffix}.json not found')
+    fixture = json.loads(fixture_path.read_text())
+    entries = fixture.get('virtual_entries')
+    if not isinstance(entries, int) or entries <= 0:
+        die(f'{fixture_path.name}: invalid virtual_entries {entries!r}')
+
+    if not kc_path.is_file():
+        die(f'AGXAccelerator: kernelcache missing: {kc_path}')
+    raw = kc_path.read_bytes()
+    sha = hashlib.sha256(raw).hexdigest()
+    want = fixture.get('kernelcache_sha256')
+    if sha != want:
+        die(f'AGXAccelerator: {kc_path} sha256 {sha} != fixture {want}')
+    segs = kernelcache_segments(raw)
+    first_va = segs[0]['va']
+    text_exec = next((s for s in segs if s['name'] == '__TEXT_EXEC'), None)
+    if text_exec is None:
+        die('AGXAccelerator: kernelcache __TEXT_EXEC segment missing')
+
+    ev = fixture.get('evidence', '')
+    m = re.search(r'vtable\s+(0x[0-9a-f]+)', ev)
+    if not m:
+        die(f'{fixture_path.name}: evidence records no vtable address')
+    ap = int(m.group(1), 16) + 0x10  # address point past offset-to-top + typeinfo
+    seg = next((s for s in segs if s['va'] <= ap < s['va'] + s['vsz']), None)
+    if seg is None:
+        die(f'AGXAccelerator: vtable address point {ap:#x} in no kernelcache segment')
+    foff = seg['fo'] + (ap - seg['va'])
+    words = struct.unpack(f'<{entries}Q', raw[foff:foff + entries * 8])
+
+    kc_discs = []
+    for i, w in enumerate(words):
+        if not ((w >> 63) & 1 and (w >> 48) & 1 and ((w >> 49) & 3) == 0):
+            die(f'AGXAccelerator: kernelcache slot {i}: unexpected signed-word shape {w:#x}')
+        t = first_va + (w & 0xffffffff)
+        if not (text_exec['va'] <= t < text_exec['va'] + text_exec['vsz']):
+            die(f'AGXAccelerator: kernelcache slot {i}: target {t:#x} outside __TEXT_EXEC')
+        kc_discs.append((w >> 32) & 0xffff)
+
+    # Cross-validate the ABI fixture's known targets before trusting the words.
+    known = []
+    dts = re.findall(r'destructors\s+(0x[0-9a-f]+),\s*(0x[0-9a-f]+)', ev)
+    if len(dts) == 2:
+        known += [(0, int(dts[0][0], 16)), (1, int(dts[0][1], 16))]
+    if 7 in (fixture.get('metadata_overrides') or []) and fixture.get('get_meta_class'):
+        known.append((7, int(fixture['get_meta_class'], 16)))
+    for slot, target in known:
+        got = first_va + (words[slot] & 0xffffffff)
+        if got != target:
+            die(f'AGXAccelerator: kernelcache slot {slot} target {got:#x} != fixture {target:#x}')
+
+    # Compiled side: every slot must carry the same discriminator.
+    data = acc_obj.read_bytes()
+    found = object_symbols(data)
+    compiled = object_vtable(data, found, '__ZTV14AGXAccelerator', entries)
+    if not all(compiled):
+        die('AGXAccelerator: __ZTV14AGXAccelerator has empty slot(s)')
+    bad = 0
+    for i, (name, word) in enumerate(compiled):
+        if not ((word >> 63) & 1 and (word >> 48) & 1 and ((word >> 49) & 3) == 0):
+            die(f'AGXAccelerator: slot {i} ({name}): unexpected signed-word shape {word:#x}')
+        if ((word >> 32) & 0xffff) != kc_discs[i]:
+            bad += 1
+            print(f'  MISMATCH slot {i} ({name}): compiled disc {((word >> 32) & 0xffff):#x} '
+                  f'!= kernelcache {kc_discs[i]:#x}')
+    if bad:
+        die(f'AGXAccelerator: {bad}/{entries} vtable slots mismatch kernelcache discriminators')
+    print(f'AGXAccelerator: {entries}/{entries} vtable slots match kernelcache '
+          f'IOAcceleratorES discriminators OK (kernelcache {sha[:12]})')
+
+
+def check_compiled_vtables(device, out_dir, suffix, tree, unixnu, kernelcache=None):
     tree_build = out_dir / 'tree/build'
     nld = tree_build / 'native-legacy-display'
     pkg = device / 'package'
@@ -390,11 +523,18 @@ def check_compiled_vtables(device, out_dir, suffix):
 
     # AGXAccelerator (staged against the IOAccelerator base ABI): only when the
     # adreno build directory exists (Phase-1 minimal trees have no GPU archive).
+    # The 168-slot discriminator gate needs the kernelcache (its words are not
+    # re-derivable from the compiled mangled names), so it runs only when
+    # --kernelcache is given; otherwise the object-existence check stands.
     acc_dir = tree_build / 'adreno740'
     acc_obj = acc_dir / 'objs/NativeAdrenoAccelerator.o'
     if acc_dir.is_dir():
         if not acc_obj.is_file():
             die(f'AGXAccelerator: compiled object missing: {acc_obj}')
+        if kernelcache is not None:
+            check_agxaccelerator(acc_obj, tree, unixnu, suffix, kernelcache)
+        else:
+            print('INFO: --kernelcache not given; AGXAccelerator 168-slot gate skipped')
     else:
         print('INFO: tree/build/adreno740 absent; AGXAccelerator check skipped')
     return total
@@ -504,6 +644,9 @@ def main():
                     help='expected IOAccelerator base ABI instance_bytes')
     ap.add_argument('--ioaccel-virtual-entries', type=int, default=272,
                     help='expected IOAccelerator base ABI virtual_entries')
+    ap.add_argument('--kernelcache', type=Path, default=None,
+                    help='decompressed kernelcache enabling the AGXAccelerator '
+                         '168-slot discriminator gate (24A446 Phase 3; skipped when absent)')
     ap.add_argument('--fixtures-only', action='store_true',
                     help='validate ABI fixtures only (no compiled outputs required)')
     ap.add_argument('paths', nargs='*', help='archives or objects to scan')
@@ -521,7 +664,8 @@ def main():
         print('PAC check: OK (fixtures only)')
         return 0
 
-    vt_slots = check_compiled_vtables(device, out_dir, args.abi_suffix)
+    vt_slots = check_compiled_vtables(device, out_dir, args.abi_suffix,
+                                      tree, args.unixnu.resolve(), args.kernelcache)
     print(f'Compiled vtables: {vt_slots} slots verified against {args.abi_suffix} ABI fixtures OK')
 
     paths = [Path(p) for p in args.paths] if args.paths else default_outputs(out_dir)
