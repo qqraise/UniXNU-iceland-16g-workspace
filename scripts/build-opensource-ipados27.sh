@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Phase 1 Gate 2 build for the iPadOS 27.0.1 (24A446) `iceland` port:
-#   1. UEFI package (EDK II: UniXNU.efi, UniXNUDxe.efi, DarwinBoot.efi, ...)
-#   2. XNU 12377 4 KiB kernel (patch series + open-source archives, --skip-prelink)
+#   1. merged .config regeneration (overlay defconfig -> cached .config)
+#   2. UEFI package (EDK II: UniXNU.efi, UniXNUDxe.efi, DarwinBoot.efi, ...)
+#   3. XNU 12377 4 KiB kernel (patch series + open-source archives, --skip-prelink)
 # Mirrors scripts/build-opensource.sh (macOS 27.3 lab) minus its macOS-only env
 # (ICELAND_MACOS_SDK / ATH12K / GPU firmware); those return with Phase 3.
 set -euo pipefail
@@ -19,10 +20,15 @@ OUT="$WS_ROOT/checkouts-ipados27/UniXNU/out/iceland/ipados-27.0.1-24A446/iceland
 
 cd "$WS_ROOT/checkouts-ipados27/UniXNU"
 
-echo "==> [1/2] Building UEFI package (UniXNU.efi / DarwinBoot.efi)..."
+echo "==> [1/3] Regenerating merged .config from the synced defconfig..."
+# `unixnu build` reuses the cached .config; regenerate so overlay defconfig edits
+# (e.g. CONFIG_XNU_EXTRA_LD_ARCHIVES) take effect on every run.
+./unixnu defconfig iceland_ipados27_4k_defconfig -D "$DEVICE"
+
+echo "==> [2/3] Building UEFI package (UniXNU.efi / DarwinBoot.efi)..."
 ./unixnu build package -D "$DEVICE"
 
-echo "==> [2/2] Building XNU 12377 kernel (4 KiB pmap, patches + open-source archives, --skip-prelink)..."
+echo "==> [3/3] Building XNU 12377 kernel (4 KiB pmap, patches + open-source archives, --skip-prelink)..."
 set +e
 ./unixnu build kernel --jobs "$JOBS" --skip-prelink -D "$DEVICE"
 kernel_rc=$?

@@ -184,7 +184,22 @@ def main():
     out = tree / 'build/native-legacy-display'
     out.mkdir(parents=True, exist_ok=True)
 
-    objcopy = shutil.which('llvm-objcopy') or '/opt/unixnu-linux/llvm/bin/llvm-objcopy'
+    objcopy = shutil.which('llvm-objcopy')
+    if not objcopy:
+        for cand in ('/opt/homebrew/opt/llvm/bin/llvm-objcopy',
+                     '/opt/homebrew/opt/llvm@18/bin/llvm-objcopy'):
+            if Path(cand).is_file():
+                objcopy = cand
+                break
+    if not objcopy:
+        try:
+            prefix = subprocess.check_output(['brew', '--prefix', 'llvm'], text=True).strip()
+            if Path(f'{prefix}/bin/llvm-objcopy').is_file():
+                objcopy = f'{prefix}/bin/llvm-objcopy'
+        except (OSError, subprocess.CalledProcessError):
+            pass
+    if not objcopy:
+        raise SystemExit('FATAL: llvm-objcopy not found (PATH, /opt/homebrew/opt/llvm, brew --prefix)')
     recipe_path = tree / 'build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/iokit/DEVELOPMENT/IOPlatformExpert.cpo.json'
     c_recipe_path = tree / 'build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/osfmk/DEVELOPMENT/startup.o.json'
     rec = json.loads(recipe_path.read_text().strip().rstrip(','))
@@ -528,13 +543,15 @@ extern "C" void sheng_software_aes_probe(void) {}
 extern "C" void sheng_ethernet_probe(void) {}
 extern "C" void iceland_adreno840_probe(void) {}
 extern "C" void native_soft_gpu_probe(void) {}
-extern "C" void iceland_hid_probe(void) {}
-extern "C" void iceland_touch_probe(void) {}
+/* iceland_hid_probe / iceland_touch_probe / iceland_power_probe are NOT stubbed here:
+ * build-iceland-touch-24A446.py's libIcelandTouchHid.a strong-defines all three
+ * (IcelandHidProbe.cpp:223 / IcelandTouchProbe.cpp:547 / dispatcher -> IcelandButtonsProbe).
+ * Keeping stubs here would collide with the touch archive at kernel link (duplicate
+ * strong symbols under -force_load). */
 extern "C" void iceland_usb_probe(void) {}
 extern "C" void iceland_audio_probe(void) {}
 extern "C" void iceland_wifi_probe(void) {}
 extern "C" void iceland_bluetooth_probe(void) {}
-extern "C" void iceland_power_probe(void) {}
 extern "C" void iceland_video_probe(void) {}
 extern "C" void iceland_camera_init(void) {}
 /* weak_import probe hooks (IcelandLegacyDisplayProbe.cpp:21/:28): strong defs resolve the

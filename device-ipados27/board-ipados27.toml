@@ -21,6 +21,8 @@ lba_bytes = 4096
 [components]
 # Phase 1 minimal bootable loop: 4K kernel + UFS + GOP soft rendering.
 # AdrenoFirmware/AdrenoPM4/ArmSmmu4K come back with Phase 3 (Adreno 840).
+# Phase 2: ShengHidInput + QcomGeniSpi for the touch/HID/buttons archive
+# (ShengNovatekTouch rides along as a catalog dependency, mirroring fuxi).
 include = [
   "ArmDTPlatform",
   "ArmCpu",
@@ -30,6 +32,8 @@ include = [
   "AppleKeyStoreState",
   "RamBlock",
   "VerifiedRoot",
+  "QcomGeniSpi",
+  "ShengHidInput",
 ]
 
 [kernel]
@@ -46,8 +50,17 @@ archives = [
   "component:AppleKeyStoreState",
   "build-iceland-source-storage.py",
   "build-iceland-legacy-display-24A446.py",
+  "device:scripts/build-iceland-touch-24A446.py",
   "build-fileset-release-reference.py --tree . --lto",
 ]
+
+# ShengHidInput's catalog recipe (build-sheng-hid-input.py) is replaced by the
+# iceland archive script: it compiles NativeHidInput.cpp + the iceland touch/
+# buttons/GeniSpi probes into build/iceland-touch-hid/libIcelandTouchHid.a with
+# 24A446 vtable-slot binding. archive_plan expands the ShengNovatekTouch ->
+# QcomGeniSpi dependency chain from this provider entry.
+[kernel.embedded_components]
+ShengHidInput = "device:scripts/build-iceland-touch-24A446.py"
 
 [kernel.prelink]
 # Phase 1 keeps the profile regression bounds; the device copy drops only the
@@ -165,6 +178,17 @@ sleep-disabled = 1
 [adt.chosen.u32]
 kernel-ctrr-to-be-enabled = 0
 
+# Phase 2: pmk8850 buttons node (mirrors fuxi board.toml [adt.buttons.*]).
+[adt.buttons.string]
+compatible = "buttons"
+device_type = "buttons"
+
+[adt.buttons.strings]
+"button-names" = ["hold", "voldown", "volup"]
+
+[adt.buttons.u32]
+"home-button-type" = 2
+
 [payload]
 volume = "ICELANDESP"
 size_mib = 200
@@ -208,6 +232,11 @@ kernel_args = [
   "offline-legacy-cpu-present=1",
   "offline-legacy-phase=4",
   "offline-key-events=1",
+  "offline-hid-input=1",
+  "offline-hid-home=1",
+  "touch=4",
+  "touch-hid=1",
+  "buttons=1",
   "aks=1",
   "aks-sls=3",
   "smp=1",

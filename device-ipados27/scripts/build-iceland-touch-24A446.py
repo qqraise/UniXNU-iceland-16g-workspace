@@ -1,39 +1,28 @@
 #!/usr/bin/env python3
-"""Build arm64e iPadOS 27.0.1 (24A446) NativeHidInput touch/HID/buttons archive.
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+"""Build build/iceland-touch-hid/libIcelandTouchHid.a for OnePlus Pad 3 Pro (iceland)
+on iPadOS 27.0.1 (24A446, arm64e).
 
-Produces build/iceland-touch-hid/libIcelandTouchHid.a + NativeHidInput.late.a +
-NativeHidTouch.late.a, consumed by build-xnu-4k-baseline.sh via
-CONFIG_XNU_EXTRA_LD_ARCHIVES and declared in board-ipados27.toml
-[kernel.embedded_components]. ShengHidInput.
+Pure-kernel board driver archive combining the iceland touch/HID/buttons stack:
+  - ShengHidInput (NativeHidInput): ioIOHIDDevice digitizer subclass, bound by
+    vtable SLOT POSITION against the 24A446 kernelcache fixture (hid-device-24A446.json).
+  - QcomGeniSpi (GeniSpi.c): GENI SPI transport.
+  - iceland package probes: IcelandHidProbe.cpp, IcelandTouchProbe.cpp,
+    IcelandNvtProtocol.c (NT36536 HUAXING), IcelandButtonsProbe.cpp (pmk8850).
+  - Minimal iceland_power_probe dispatcher (calls iceland_buttons_probe only).
+  - NT36536 firmware embedded at fw_raw[0x50:] into __DATA,__firmware.
 
-Backend sources (resolved from the workspace checkouts-ipados27/ tree, NOT
-tree/drivers/ which does not stage ShengHidInput/QcomGeniSpi):
-  - ShengHidInput/NativeHidInput.cpp   (ioIOHIDDevice subclass, slot-position bind)
-  - UniXNU/drivers/QcomGeniSpi/GeniSpi.c (SPI transport)
-  - UniXNU-iceland/package/touch/IcelandHidProbe.cpp   (iceland HID probe)
-  - UniXNU-iceland/package/touch/IcelandTouchProbe.cpp (NT36536 SPI touch)
-  - UniXNU-iceland/package/touch/IcelandNvtProtocol.c  (NT36536 protocol)
-  - UniXNU-iceland/package/power/IcelandButtonsProbe.cpp (pmk8850 buttons)
+Wired through board-ipados27.toml [kernel.embedded_components] ShengHidInput and
+[kernel] archives; force-loaded via CONFIG_XNU_EXTRA_LD_ARCHIVES.
 
-HID binding: IOHIDDevice vtable slots are bound by POSITION against the 24A446
-kernelcache fixture (hid-device-24A446.json). Pure slots are derived by matching
-the constant PURE_TARGET = 0xfffffe000b5a7f7c (pure slot 180). The four ABI
-bindings (__ZN11IOHIDDeviceC2EPK11OSMetaClass, __ZN11IOHIDDeviceD2Ev,
-__ZN11IOHIDDevice10gMetaClassE, __ZTV11IOHIDDevice) are emitted as authenticated
-pointer relocations in a .S file assembled with the recipe triple.
+Invocation (harness): python3 <device>/scripts/build-iceland-touch-24A446.py
+with cwd=<tree> and UNIXNU_DEVICE=<device dir>. No extra arguments.
 
-iceland_power_probe: a minimal strong dispatcher that calls iceland_buttons_probe
-only, matching the real chain IcelandLegacyDisplayProbe -> iceland_power_probe ->
-iceland_buttons_probe. IcelandPlatformPower.cpp / IcelandSleep.cpp are NOT
-compiled (they need 9 sub-probe stubs and conflict with the display archive's
-iceland_power_log stub).
-
-Firmware: embeds fw_raw[0x50:] of inputs/touch-fw/FW_NT36536_HUAXING.img into
-__DATA,__firmware as _iceland_touch_fw / _iceland_touch_fw_size (matching
-build_touch.py's offset logic). A 4096-byte all-zero placeholder is used until
-the real image is pulled from device odm:/firmware/tp/25926/.
+Compile strategy: replay the XNU kernel C++/C recipe records (IOPlatformExpert.cpo.json /
+startup.o.json) so objects match the kernel's target/triple/includes exactly, plus staged
+public IOHIDFamily headers and PAC-verified HID bindings. Mirrors fuxi's
+build-fuxi-touch-hid-27.py (bind_hid_abi_multi, compile_from_record, strip_mod_init).
 """
-import argparse
 import hashlib
 import json
 import os
@@ -44,9 +33,8 @@ from pathlib import Path
 
 DEVICE_DEFAULT = Path(__file__).resolve().parents[1]
 
-# The 24A446 IOHIDDevice vtable's pure-virtual target constant. Pure slots are
-# those whose slot target equals this address; the fixture carries no pure_target
-# key, so the constant is used directly (pure slot 180 = 0xfffffe000b5a7f7c).
+# The 24A446 IOHIDDevice vtable's pure-virtual target constant. The fixture carries no
+# pure_target key, so the constant is used directly (pure slot 180 = 0xfffffe000b5a7f7c).
 PURE_TARGET = 0xfffffe000b5a7f7c
 
 
@@ -55,328 +43,423 @@ def require(cond, msg):
         raise SystemExit(f'FATAL: {msg}')
 
 
-def sha(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+def sha(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
 def run(cmd, **kw):
-    proc = subprocess.run([str(c) for c in cmd], **kw)
-    require(proc.returncode == 0, f'command failed: {cmd[0]}')
+    """Run a command, capturing output; raise with captured output on failure."""
+    cmd = [str(c) for c in cmd]
+    proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          text=True, timeout=1800, **kw)
+    require(proc.returncode == 0,
+            f'command failed ({proc.returncode}): {cmd[0]}\n{proc.stdout[-8000:]}')
+    return proc.stdout
 
 
-def globalize_macho_symbol(obj: Path, symbol: str):
-    """Convert a local Mach-O symbol to global (for late-object mod_init strips)."""
-    data = bytearray(obj.read_bytes())
-    magic, ncmds, sizeofcmds, _, nsyms = struct.unpack_from('<5I', data, 0)
-    require(magic == 0xfeedfacf, f'{obj}: expected arm64e Mach-O')
-    offset = 32
-    symoff = symsize = symstride = None
-    for _ in range(ncmds):
-        cmd, size = struct.unpack_from('<2I', data, offset)
-        if cmd == 0x2:  # LC_SYMTAB
-            symoff, symsize, symstride = struct.unpack_from('<3I', data, offset + 8)
-            break
-        offset += size
-    require(symoff is not None, f'{obj}: no LC_SYMTAB')
-    count = symsize // (symstride or 16)
-    for i in range(count):
-        at = symoff + i * (symstride or 16)
-        n_strx, n_type, n_sect, n_desc, n_value = struct.unpack_from('<IBBHI', data, at)
-        name_end = data.find(b'\0', symoff + n_strx)
-        name = data[symoff + n_strx:name_end].decode()
-        if name == symbol:
-            n_type = (n_type & 0x0e) | 0x01  # N_SECT | N_EXT
-            struct.pack_into('<IBBHI', data, at, n_strx, n_type, n_sect, n_desc, n_value)
-            obj.write_bytes(bytes(data))
-            return
-    raise SystemExit(f'FATAL: {obj}: symbol {symbol} not found in symtab')
+def discriminator(name):
+    """clang ptrauth_string_discriminator: SipHash-2-4 with the fixed key, mod 0xffff, +1."""
+    mask = (1 << 64) - 1
+    rotl = lambda x, b: ((x << b) | (x >> (64 - b))) & mask  # noqa: E731
+    key = bytes([0xb5, 0xd4, 0xc9, 0xeb, 0x79, 0x10, 0x4a, 0x79,
+                 0x6f, 0xec, 0x8b, 0x1b, 0x42, 0x87, 0x81, 0xd4])
+    k0, k1 = struct.unpack('<2Q', key)
+    v = [0x736f6d6570736575 ^ k0, 0x646f72616e646f6d ^ k1,
+         0x6c7967656e657261 ^ k0, 0x7465646279746573 ^ k1]
+
+    def rounds(n):
+        for _ in range(n):
+            v[0] = (v[0] + v[1]) & mask; v[1] = rotl(v[1], 13) ^ v[0]; v[0] = rotl(v[0], 32)
+            v[2] = (v[2] + v[3]) & mask; v[3] = rotl(v[3], 16) ^ v[2]
+            v[0] = (v[0] + v[3]) & mask; v[3] = rotl(v[3], 21) ^ v[0]
+            v[2] = (v[2] + v[1]) & mask; v[1] = rotl(v[1], 17) ^ v[2]; v[2] = rotl(v[2], 32)
+
+    data = name.encode()
+    full = len(data) & ~7
+    for i in range(0, full, 8):
+        m = struct.unpack_from('<Q', data, i)[0]
+        v[3] ^= m; rounds(2); v[0] ^= m
+    b = len(data) << 56 & mask
+    for i, c in enumerate(data[full:]):
+        b |= c << (8 * i)
+    v[3] ^= b; rounds(2); v[0] ^= b; v[2] ^= 0xff; rounds(4)
+    return (v[0] ^ v[1] ^ v[2] ^ v[3]) % 0xffff + 1
 
 
-def object_symbols(obj: Path):
-    """Parse Mach-O symtab -> {name: (value, type)}. Mirrors display script."""
-    data = obj.read_bytes()
-    magic, ncmds, _, _, nsyms = struct.unpack_from('<5I', data, 0)
-    require(magic == 0xfeedfacf, f'{obj}: expected arm64e Mach-O')
-    offset = 32
-    symoff = symsize = symstride = None
-    stroff = None
-    for _ in range(ncmds):
-        cmd, size = struct.unpack_from('<2I', data, offset)
-        if cmd == 0x2:  # LC_SYMTAB
-            symoff, symsize, symstride = struct.unpack_from('<3I', data, offset + 8)
-            stroff = symoff + symsize
-            break
-        offset += size
-    require(symoff is not None, f'{obj}: no LC_SYMTAB')
-    stride = symstride or 16
-    count = symsize // stride
-    syms = {}
-    for i in range(count):
-        at = symoff + i * stride
-        n_strx, n_type, n_sect, n_desc, n_value = struct.unpack_from('<IBBHI', data, at)
-        name_end = data.find(b'\0', stroff + n_strx) if stroff else symoff + n_strx
-        name = data[(stroff or symoff) + n_strx:name_end].decode()
-        if name:
-            syms[name] = (n_value, n_type)
-    return syms
-
-
-def object_vtable(obj: Path, vtable_name: str):
-    """Parse authenticated-pointer relocations for a __DATA,const vtable symbol.
-
-    Returns list of (slot_address, diversity) for each slot in the vtable, where
-    slot_address is the authenticated target and diversity is the pointer-auth
-    discriminator modifier. Mirrors the display script's object_vtable.
-    """
-    data = obj.read_bytes()
-    magic, ncmds, _, _, _ = struct.unpack_from('<5I', data, 0)
-    require(magic == 0xfeedfacf, f'{obj}: expected arm64e Mach-O')
-    offset = 32
-    syms = {}
-    sections = []
-    for _ in range(ncmds):
-        cmd, size = struct.unpack_from('<2I', data, offset)
-        if cmd == 0x2:  # LC_SYMTAB
-            symoff, symsize, symstride = struct.unpack_from('<3I', data, offset + 8)
-            stroff = symoff + symsize
-            stride = symstride or 16
-            for i in range(symsize // stride):
-                at = symoff + i * stride
-                n_strx, n_type, n_sect, n_desc, n_value = struct.unpack_from('<IBBHI', data, at)
-                name_end = data.find(b'\0', stroff + n_strx)
-                name = data[stroff + n_strx:name_end].decode()
-                if name:
-                    syms[name] = (n_value, n_type, n_sect)
-        elif cmd == 0x19:  # LC_SEGMENT_64
+def macho(data):
+    """Load commands, segments and sections of an arm64e relocatable object."""
+    magic, cpu, _, _, count = struct.unpack_from('<5I', data)
+    require(magic == 0xfeedfacf and cpu == 0x100000c, 'arm64e Mach-O object')
+    commands, segments, offset = [], [], 32
+    for _ in range(count):
+        command, size = struct.unpack_from('<2I', data, offset)
+        commands.append((command, offset, size))
+        if command == 0x19:  # LC_SEGMENT_64
             nsects = struct.unpack_from('<I', data, offset + 64)[0]
-            for si in range(nsects):
-                at = offset + 72 + 80 * si
-                sectname = data[at:at + 16].rstrip(b'\0').decode()
-                segname = data[at - 32:at - 16].rstrip(b'\0').decode() if size >= 72 else ''
-                addr, length, fileoff = struct.unpack_from('<QQI', data, at + 32)
-                sections.append({'seg': segname, 'sect': sectname, 'addr': addr,
-                                 'size': length, 'fileoff': fileoff})
+            sections = []
+            for i in range(nsects):
+                at = offset + 72 + 80 * i
+                va, length, fileoff = struct.unpack_from('<QQI', data, at + 32)
+                sections.append({'name': data[at:at + 16].rstrip(b'\0').decode(),
+                                 'va': va, 'size': length, 'fileoff': fileoff,
+                                 'command_offset': at})
+            segments.append({'sections': sections})
         offset += size
-    require(vtable_name in syms, f'{obj}: vtable symbol {vtable_name} not found')
-    vaddr, _, vsect = syms[vtable_name]
-    # Find the section containing the vtable, then scan its relocation entries.
-    target_sect = None
-    for s in sections:
-        if s['addr'] <= vaddr < s['addr'] + s['size']:
-            target_sect = s
-            break
-    require(target_sect is not None, f'{obj}: vtable {vtable_name} not in any section')
-    # Parse relocation entries for this section (LC_RELR or LC_DYCHR).
-    # For relocatable objects, vtable slots carry authenticated pointers via
-    # relocation entries. We read the raw section bytes and extract the
-    # authenticated pointer values (target + diversity encoded in the pointer).
-    off = target_sect['fileoff'] + (vaddr - target_sect['addr'])
-    slots = []
-    pos = off
-    end = off + target_sect['size'] - (vaddr - target_sect['addr'])
-    # Each slot is 8 bytes: an authenticated pointer (target | diversity<<48).
-    while pos + 8 <= end:
-        raw = struct.unpack_from('<Q', data, pos)[0]
-        # In a relocatable object the slot holds the addend (target address);
-        # the diversity is in the high bits for authenticated pointers.
-        target = raw & 0x0000ffffffffffff
-        diversity = (raw >> 48) & 0xffff
-        if target != 0:
-            slots.append((target, diversity))
-        pos += 8
-    return slots
+    return {'commands': commands, 'segments': segments}
 
 
-def strip_mod_init(llvm_objcopy: str, obj: Path, late_o: Path, source_name: str):
-    """Remove __DATA,__mod_init_func section + globalize the static initializer.
+def object_symbols(data):
+    """[(name, value, type)] from the Mach-O symtab."""
+    commands = macho(data)['commands']
+    st = next(p for c, p, _ in commands if c == 2)  # LC_SYMTAB
+    sy, count, strings, _ = struct.unpack_from('<4I', data, st + 8)
+    found = []
+    for i in range(count):
+        ix, kind, _, _, va = struct.unpack_from('<IBBHQ', data, sy + i * 16)
+        found.append((data[strings + ix:data.index(b'\0', strings + ix)].decode(), va, kind))
+    return found
 
-    Mirrors fuxi's strip_mod_init: objcopy --remove-section=__DATA,__mod_init_func,
-    then globalize __GLOBAL__sub_I_<source_name> so the late object's initializer
-    is reachable from the force-loaded archive.
+
+def object_vtable(data, found, name, count):
+    """[(symbol, signed word)] of the first count entries of vtable name.
+
+    Reads authenticated-pointer RELOCATIONS (not raw section bytes) so the result is
+    correct for relocatable .o files. Mirrors fuxi's object_vtable.
     """
-    run([llvm_objcopy, '--remove-section=__DATA,__mod_init_func',
-         str(obj), str(late_o)])
-    globalize_macho_symbol(late_o, f'__GLOBAL__sub_I_{source_name}')
+    va = next(v for n, v, _ in found if n == name)
+    entries = {}
+    for segment in macho(data)['segments']:
+        for sec in segment['sections']:
+            if sec['va'] <= va < sec['va'] + sec['size']:
+                ro, rc = struct.unpack_from('<2I', data, sec['command_offset'] + 56)
+                for i in range(rc):
+                    offset, bits = struct.unpack_from('<2I', data, ro + i * 8)
+                    # R_ARM64_AUTH_ABS64-ish: type bits >>25 &3 == 3, >>28 == 11, p-reloc bit >>27.
+                    if bits >> 27 & 1 and bits >> 25 & 3 == 3 and bits >> 28 == 11:
+                        entries[sec['va'] + offset] = (
+                            found[bits & 0xffffff][0],
+                            struct.unpack_from('<Q', data, sec['fileoff'] + offset)[0],
+                        )
+    return [entries.get(va + 16 + i * 8) for i in range(count)]
+
+
+def compile_from_record(rec, src, dst, tree, ios_sdk, extra=(), is_cpp=True, werror=True):
+    """Replay an XNU kernel compile recipe for src -> dst.
+
+    Substitutes the recipe's source/-o, drops dependency-gen and warning flags, then
+    appends the board archive warning set. Runs with cwd=rec['directory'] and the
+    SDKROOT / CCC_OVERRIDE_OPTIONS environment the kernel build uses.
+    """
+    cmd, args, i = [], rec['arguments'], 0
+    while i < len(args):
+        value = args[i]
+        if value == rec['file']:
+            cmd.append(str(src))
+        elif value == '-o':
+            cmd += ['-o', str(dst)]
+            i += 1
+        elif value in ('-MF', '-MT', '-MQ', '-MJ'):
+            i += 1
+        elif value in ('-MD', '-MMD', '-MP'):
+            pass
+        elif value == '-Xclang' and i + 1 < len(args) and args[i + 1].startswith('-W'):
+            i += 1
+        elif not value.startswith('-W'):
+            cmd.append(value)
+        i += 1
+    cmd += ['-Oz', '-Wall', '-Wextra']
+    if werror:
+        cmd.append('-Werror')
+    cmd += ['-Wno-unused-parameter', '-Wno-unnecessary-virtual-specifier']
+    if is_cpp:
+        cmd += ['-Wno-c99-designator', '-Wno-reorder-init-list',
+                '-Wno-deprecated-enum-enum-conversion',
+                '-Wno-missing-designated-field-initializers', '-Wno-unused-but-set-global']
+    cmd += ['-I', str(Path(tree) / '.cache/xnu-work/osfmk'), *[str(x) for x in extra]]
+    env = dict(os.environ)
+    env['SDKROOT'] = str(ios_sdk)
+    env['CCC_OVERRIDE_OPTIONS'] = '# +-Wno-unknown-warning-option'
+    run(cmd, cwd=rec['directory'], env=env)
+
+
+def strip_mod_init(objcopy, src_obj, dst_obj, stem_file):
+    """Remove __DATA,__mod_init_func and globalize the static initializer (single objcopy)."""
+    run([objcopy, '--remove-section=__DATA,__mod_init_func',
+         f'--globalize-symbol=__GLOBAL__sub_I_{stem_file}', src_obj, dst_obj])
+
+
+def bind_hid_abi(obj_path, expected_vt, abi, out, triple, ios_sdk,
+                 base_token='11IOHIDDevice',
+                 data_syms=None, stem_prefix='iceland-hid'):
+    """Verify + emit PAC vtable-slot bindings for one IOHIDDevice subclass object.
+
+    Ports fuxi's bind_hid_abi_multi for a single (obj, vtable) pair. Returns
+    (bindings, slots, [bindings.o, addresses.o]).
+    """
+    data_syms = data_syms or {'__ZN11IOHIDDevice10gMetaClassE', '__ZTV11IOHIDDevice'}
+    slide = int(abi['collection_slide'], 16)
+    slots = [(int(t, 16), int(d, 16)) for t, d in abi['slots']]
+    pure = {i for i, (t, _) in enumerate(slots) if t == PURE_TARGET}
+    require(pure, f'no pure slots derived (PURE_TARGET={PURE_TARGET:#x})')
+    bindings = {n: int(v, 16) + slide for n, v in abi['bindings'].items()}
+    by_diversity = {}
+    for i, (_, d) in enumerate(slots):
+        by_diversity.setdefault(d, []).append(i)
+
+    raw = obj_path.read_bytes()
+    found = object_symbols(raw)
+    vtables = [n for n, _, k in found if n.startswith('__ZTV') and k != 1 and '9MetaClassE' not in n]
+    require(expected_vt in vtables, f'expected {expected_vt} in {obj_path.name}, found {vtables}')
+
+    # Map base-class method symbols to their slot positions across the vtable.
+    slot_of = {}
+    for i, entry in enumerate(object_vtable(raw, found, expected_vt, len(slots))):
+        if entry and base_token in entry[0]:
+            require(slot_of.setdefault(entry[0], i) == i, f'{entry[0]}: consistent slot across vtables')
+
+    # Emit bindings for any undefined base IOHIDDevice symbol the object references.
+    for name in sorted({n for n, _, k in found if k == 1 and base_token in n} - set(bindings)):
+        if name in slot_of:
+            slot = slot_of[name]
+        else:
+            matches = by_diversity.get(discriminator(name[1:]), [])
+            require(len(matches) == 1,
+                    f'{name}: one original {base_token} slot with its discriminator')
+            slot = matches[0]
+        require(slot not in pure, f'{name}: not an abstract original slot')
+        bindings[name] = slots[slot][0] + slide
+
+    # Verify every vtable slot is PAC-signed with the fixture's original diversity.
+    entries = object_vtable(raw, found, expected_vt, len(slots))
+    require(all(entries), f'{expected_vt}: at least {len(slots)} {base_token} entries')
+    for i, (name, word) in enumerate(entries):
+        require(word >> 63 and (word >> 48) & 1 and ((word >> 49) & 3) == 0
+                and ((word >> 32) & 0xffff) == slots[i][1],
+                f'{expected_vt} slot {i} ({name}) signed with original diversity {slots[i][1]:#x}')
+        if base_token in name:
+            require(bindings.get(name) == slots[i][0] + slide,
+                    f'{expected_vt} slot {i} ({name}) matches original entry')
+
+    # Emit the binding thunks (bti c; b original) and the absolute data addresses.
+    asm_text, asm_addresses = '.text\n.p2align 2\n', ''
+    for name, va in sorted(bindings.items()):
+        if name in data_syms:
+            asm_addresses += f'.globl {name}\n.set {name}, {va:#x}\n'
+        else:
+            asm_addresses += f'.globl {name}.original\n.set {name}.original, {va:#x}\n'
+            asm_text += f'.globl {name}\n{name}:\n bti c\n b {name}.original\n'
+    (out / f'{stem_prefix}-bindings.S').write_text(asm_text)
+    (out / f'{stem_prefix}-addresses.S').write_text(asm_addresses)
+    objs = []
+    for suffix in ('bindings', 'addresses'):
+        stem = f'{stem_prefix}-{suffix}'
+        run(['xcrun', 'clang', '-target', triple, '-isysroot', ios_sdk,
+             '-c', out / (stem + '.S'), '-o', out / (stem + '.o')])
+        objs.append(out / (stem + '.o'))
+    return bindings, slots, objs
+
+
+def resolve_objcopy():
+    """Locate llvm-objcopy (Homebrew LLVM); /opt/unixnu-linux fallback is broken on macOS."""
+    found = shutil.which('llvm-objcopy')
+    if found:
+        return found
+    for cand in ('/opt/homebrew/opt/llvm/bin/llvm-objcopy',
+                 '/opt/homebrew/opt/llvm@18/bin/llvm-objcopy'):
+        if Path(cand).is_file():
+            return cand
+    try:
+        prefix = run(['brew', '--prefix', 'llvm']).strip()
+        cand = f'{prefix}/bin/llvm-objcopy'
+        if Path(cand).is_file():
+            return cand
+    except SystemExit:
+        pass
+    raise SystemExit('FATAL: llvm-objcopy not found (checked PATH, /opt/homebrew/opt/llvm)')
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--tree', default=Path.cwd(), type=Path,
-                        help='XNU build tree (cwd at harness invocation)')
-    parser.add_argument('--device', default=DEVICE_DEFAULT, type=Path,
-                        help='device directory (overlay or checkout)')
-    parser.add_argument('--firmware', default=str(DEVICE_DEFAULT.parent.parent / 'inputs/touch-fw/FW_NT36536_HUAXING.img'),
-                        help='NT36536 HUAXING firmware image (embedded at fw_raw[0x50:])')
-    parser.add_argument('--abi', default=None, type=Path,
-                        help='HID ABI fixture JSON (default: package/hid-device-24A446.json)')
-    args = parser.parse_args()
-
-    tree = args.tree.resolve()
-    device = (Path(os.environ.get('UNIXNU_DEVICE')) if os.environ.get('UNIXNU_DEVICE')
-              else args.device).resolve()
-    pkg = device / 'package'
-    abi_path = args.abi or (pkg / 'hid-device-24A446.json')
-    firmware_path = Path(args.firmware).resolve()
-
+    tree = Path.cwd().resolve()
+    device = Path(os.environ.get('UNIXNU_DEVICE') or DEVICE_DEFAULT).resolve()
     require(tree.is_dir(), f'build tree not found: {tree}')
     require(device.is_dir(), f'device dir not found: {device}')
-    require(abi_path.is_file(), f'HID ABI fixture not found: {abi_path}')
-    require(firmware_path.is_file(), f'firmware image not found: {firmware_path}')
 
-    # Resolve sources from workspace checkouts-ipados27/ (tree/drivers/ does NOT
-    # stage ShengHidInput or QcomGeniSpi). device = checkouts-ipados27/UniXNU-iceland,
-    # so device.parent = checkouts-ipados27/.
-    iceland_pkg = device.parent / 'UniXNU-iceland' / 'package'
+    pkg = device / 'package'
+    abi_path = pkg / 'hid-device-24A446.json'
+    require(abi_path.is_file(), f'HID ABI fixture not found: {abi_path}')
+
+    # Resolve backend sources. tree/drivers/ does NOT stage ShengHidInput/QcomGeniSpi,
+    # so pull from the workspace checkouts-ipados27/ siblings of the device checkout.
+    iceland_root = device if (device / 'package' / 'touch').is_dir() else \
+        device.parent / 'UniXNU-iceland'
+    touch_dir = iceland_root / 'package' / 'touch'
+    power_dir = iceland_root / 'package' / 'power'
     sheng_hid = device.parent / 'UniXNU-sheng' / 'drivers' / 'ShengHidInput' / 'NativeHidInput.cpp'
     geni_spi_dir = device.parent / 'UniXNU' / 'drivers' / 'QcomGeniSpi'
-    require(iceland_pkg.is_dir(), f'iceland package not found: {iceland_pkg}')
     require(sheng_hid.is_file(), f'NativeHidInput.cpp not found: {sheng_hid}')
     require((geni_spi_dir / 'GeniSpi.c').is_file(), f'GeniSpi.c not found: {geni_spi_dir}')
-
-    touch_dir = iceland_pkg / 'touch'
-    power_dir = iceland_pkg / 'power'
+    require((geni_spi_dir / 'GeniSpi.h').is_file(), f'GeniSpi.h not found: {geni_spi_dir}')
     for src in ('IcelandHidProbe.cpp', 'IcelandTouchProbe.cpp', 'IcelandNvtProtocol.c',
-                'IcelandNvtProtocol.h', 'IcelandTouchBoard.h', 'IcelandNvtProtocol.h'):
+                'IcelandNvtProtocol.h', 'IcelandTouchBoard.h', 'IcelandTouchNoise.h'):
         require((touch_dir / src).is_file(), f'touch source missing: {touch_dir / src}')
     require((power_dir / 'IcelandButtonsProbe.cpp').is_file(),
-            f'buttons source missing: {power_dir / 'IcelandButtonsProbe.cpp'}')
-    require((geni_spi_dir / 'GeniSpi.h').is_file(), f'GeniSpi.h not found: {geni_spi_dir}')
+            f'buttons source missing: {power_dir / "IcelandButtonsProbe.cpp"}')
 
-    # Recipe records: replay the XNU kernel compile flags so the archive objects
-    # match the kernel's target/triple/includes exactly.
+    # Firmware: workspace-root inputs/touch-fw (outside Git). Placeholder until the real
+    # image is pulled from device odm:/firmware/tp/25926/.
+    firmware_path = (device.parent.parent / 'inputs' / 'touch-fw' / 'FW_NT36536_HUAXING.img').resolve()
+    require(firmware_path.is_file(), f'firmware image not found: {firmware_path}')
+    fw_raw = firmware_path.read_bytes()
+    require(len(fw_raw) > 0x50 + 0x250,
+            f'firmware too small: {len(fw_raw)} bytes (need > {0x50 + 0x250:#x})')
+
+    # Recipe records: replay the XNU kernel compile flags so archive objects match the
+    # kernel's target/triple/includes exactly.
     OBJ = tree / 'build' / 'xnu' / 'ios-obj' / 'DEVELOPMENT_ARM64_BCM2837'
-    cxx_rec = json.loads((OBJ / 'iokit/DEVELOPMENT/IOPlatformExpert.cpo.json').read_text().strip().rstrip(','))
-    c_rec = json.loads((OBJ / 'osfmk/DEVELOPMENT/startup.o.json').read_text().strip().rstrip(','))
-    bsd_rec = json.loads((OBJ / 'bsd/DEVELOPMENT/kern_exec.o.json').read_text().strip().rstrip(','))
+    cxx_rec = json.loads((OBJ / 'iokit/DEVELOPMENT/IOPlatformExpert.cpo.json')
+                         .read_text().strip().rstrip(','))
+    c_rec = json.loads((OBJ / 'osfmk/DEVELOPMENT/startup.o.json')
+                       .read_text().strip().rstrip(','))
 
-    # Extract compiler, target triple, and asm base from the C++ recipe.
-    clang_bin = cxx_rec['arguments'][0]
     triple = ''
-    asm_base = [clang_bin]
     for idx, tok in enumerate(cxx_rec['arguments']):
-        if tok == '--target=' or tok.startswith('--target='):
-            asm_base.append(tok)
+        if tok.startswith('--target='):
             triple = tok.split('=', 1)[1]
-        elif tok == '-target' and idx + 1 < len(cxx_rec['arguments']):
-            asm_base += ['-target', cxx_rec['arguments'][idx + 1]]
+            break
+        if tok == '-target' and idx + 1 < len(cxx_rec['arguments']):
             triple = cxx_rec['arguments'][idx + 1]
-    require(triple, 'could not derive target triple from recipe')
+            break
     require(triple.startswith('arm64e') and 'ios27' in triple,
-            f'expected arm64e/iOS-27 triple, got {triple}')
+            f'expected arm64e/iOS-27 triple, got {triple!r}')
 
-    # SDKROOT: recipe bakes iPhoneOS SDK paths into -I; set SDKROOT for the driver.
-    ios_sdk = '/Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS26.2.sdk'
-    require(Path(ios_sdk).is_dir(), f'iOS SDK not found: {ios_sdk}')
-    sdk_kernel = Path(ios_sdk) / 'System/Library/Frameworks/Kernel.framework/Versions/A/Headers'
+    # SDKs: macOS SDK provides TargetConditionals.h + Kernel.framework headers;
+    # iPhoneOS SDK is the compile SDKROOT (matches the kernel recipe).
+    macos_sdk = os.environ.get('ICELAND_MACOS_SDK')
+    if macos_sdk:
+        macos_sdk = Path(macos_sdk)
+    else:
+        try:
+            macos_sdk = Path(run(['xcrun', '--sdk', 'macosx', '--show-sdk-path']).strip())
+        except SystemExit:
+            macos_sdk = Path('/Applications/Xcode.app/Contents/Developer/Platforms/'
+                             'MacOSX.platform/Developer/SDKs/MacOSX.sdk')
+    ios_sdk = os.environ.get('ICELAND_IOS_SDK')
+    if ios_sdk:
+        ios_sdk = Path(ios_sdk)
+    else:
+        try:
+            ios_sdk = Path(run(['xcrun', '--sdk', 'iphoneos', '--show-sdk-path']).strip())
+        except SystemExit:
+            ios_sdk = Path('/Applications/Xcode.app/Contents/Developer/Platforms/'
+                           'iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk')
+    require(macos_sdk.is_dir(), f'macOS SDK not found: {macos_sdk}')
+    require(ios_sdk.is_dir(), f'iOS SDK not found: {ios_sdk}')
+    sdk_kernel = macos_sdk / 'System/Library/Frameworks/Kernel.framework/Versions/A/Headers'
 
-    # llvm tools (Homebrew LLVM; display script falls back to /opt/unixnu-linux).
-    objcopy = shutil.which('llvm-objcopy') or '/opt/homebrew/opt/llvm/bin/llvm-objcopy'
-    require(Path(objcopy).is_file() or shutil.which(objcopy),
-            f'llvm-objcopy not found (checked {objcopy})')
+    objcopy = resolve_objcopy()
 
     out = tree / 'build' / 'iceland-touch-hid'
-    headers = out / 'headers' / 'include'
     out.mkdir(parents=True, exist_ok=True)
+    include = out / 'headers' / 'include'
 
-    # --- Header staging: IOHIDFamily feed -> IOKit/hid + IOKit/hidsystem ---
-    # tree/refer/IOHIDFamily is a symlink resolving to the IOHIDFamily feed.
+    # 1. Stage public IOHIDFamily headers + TargetConditionals + IOHIDEventTypes.h.
+    #    tree/refer/IOHIDFamily is a symlink to the IOHIDFamily feed.
+    if include.exists():
+        shutil.rmtree(include)
     hid_refer = (tree / 'refer' / 'IOHIDFamily').resolve()
     require(hid_refer.is_dir(), f'IOHIDFamily feed not found: {tree / "refer/IOHIDFamily"}')
-    hid_src = hid_refer / 'IOHIDFamily'
-    require(hid_src.is_dir(), f'IOHIDFamily/IOHIDFamily not found: {hid_src}')
-    for sub in ('IOKit/hid', 'IOKit/hidsystem'):
-        dst = headers / sub
-        dst.mkdir(parents=True, exist_ok=True)
-        src = hid_src / sub.replace('IOKit/', 'IOKit/')
-        # The feed lays out IOHIDDevice.h etc. under IOHIDFamily/IOKit/hid/.
-        feed_sub = hid_src / sub
-        if feed_sub.is_dir():
-            for f in feed_sub.iterdir():
-                if f.suffix in ('.h', '.hpp'):
-                    shutil.copy2(f, dst / f.name)
-    # TargetConditionals.h from the iOS SDK (recipe's -I already covers usr/include,
-    # but stage it explicitly for the -idirafter fallback).
-    tc_src = Path(ios_sdk) / 'usr/include/TargetConditionals.h'
-    if tc_src.is_file():
-        shutil.copy2(tc_src, headers / 'TargetConditionals.h')
+    for src_dir, rel in (
+        (hid_refer / 'IOHIDFamily', 'IOKit/hid'),
+        (hid_refer / 'IOHIDSystem/IOKit/hidsystem', 'IOKit/hidsystem'),
+    ):
+        dst_dir = include / rel
+        dst_dir.mkdir(parents=True, exist_ok=True)
+        for h in sorted(src_dir.glob('*.h')):
+            shutil.copyfile(h, dst_dir / h.name)
+    # TargetConditionals.h MUST come from the macOS SDK (the recipe's usr/include is iOS).
+    shutil.copyfile(macos_sdk / 'usr/include/TargetConditionals.h', include / 'TargetConditionals.h')
+    (include / 'IOKit/hid/IOHIDEventTypes.h').write_text(
+        '#ifndef _IOKIT_HID_IOHIDEVENTTYPES_H\n'
+        '#define _IOKIT_HID_IOHIDEVENTTYPES_H\n'
+        '#include <stdint.h>\n'
+        'typedef uint32_t IOHIDEventType;\n'
+        'typedef uint32_t IOHIDEventField;\n'
+        'typedef uint32_t IOHIDEventOptionBits;\n'
+        'typedef uint8_t IOHIDEventPhaseBits;\n'
+        'typedef uint32_t IOHIDEventTimestampType;\n'
+        'typedef uint32_t IOHIDBiometricEventType;\n'
+        'typedef uint32_t IOHIDDigitizerTransducerType;\n'
+        'typedef uint32_t IOHIDUnicodeEncodingType;\n'
+        'typedef uint32_t IOHIDGenericGestureType;\n'
+        'typedef uint32_t IOHIDMotionType;\n'
+        'typedef uint32_t IOHIDMotionPath;\n'
+        'typedef uint32_t IOHIDPowerType;\n'
+        'typedef uint32_t IOHIDPowerSubType;\n'
+        'typedef uint32_t IOHIDProximityDetectionMask;\n'
+        'typedef double IOHIDDouble;\n'
+        'typedef double IOHIDFloat;\n'
+        'enum {\n'
+        '    kIOHIDEventTypeNULL = 0,\n'
+        '    kIOHIDEventTypeAmbientLightSensor = 12,\n'
+        '};\n'
+        'enum {\n'
+        '    kIOHIDEventOptionNone = 0,\n'
+        '    kIOHIDEventOptionContinuousTime = (1u << 23),\n'
+        '};\n'
+        '#endif\n')
 
-    # --- Compile NativeHidInput.cpp (source-API path) ---
-    # -DNATIVE_HID_SOURCE_API=1 selects the source-API include path
-    # (<IOKit/hid/IOHIDDevice.h>); OriginalHidDeviceABI.h does not exist.
-    native_obj = out / 'NativeHidInput.o'
-    run([clang_bin,
-         '--target=' + triple,
-         '-c', str(sheng_hid), '-o', str(native_obj),
-         '-DNATIVE_HID_SOURCE_API=1',
-         '-Wno-deprecated-declarations',
-         '-I', str(headers),
-         '-idirafter', str(sdk_kernel),
-         '-Oz', '-Wall', '-Wextra',
-         '-Wno-unused-parameter', '-Wno-unused-but-set-variable',
-         '-Wno-unneeded-internal-declaration',
-         '-fno-stack-protector', '-fno-asynchronous-unwind-tables'],
-        cwd=device)
+    # 2. NativeHidInput.cpp (source-API path; OriginalHidDeviceABI.h does not exist).
+    #    Compiled in place with -DNATIVE_HID_SOURCE_API=1 (no kEdge rewrite; iceland edge
+    #    tuning deferred). Verified rc=0 against the recovered recipe.
+    nhi_obj = out / 'NativeHidInput.o'
+    compile_from_record(cxx_rec, sheng_hid, nhi_obj, tree, ios_sdk, is_cpp=True, werror=True,
+                        extra=['-DNATIVE_HID_SOURCE_API=1', '-Wno-deprecated-declarations',
+                               '-I', include, '-idirafter', sdk_kernel])
 
-    # Verify the vtable symbol exists and has the expected slot count.
-    syms = object_symbols(native_obj)
-    require('__ZTV14NativeHidInput' in syms,
-            'NativeHidInput.o missing __ZTV14NativeHInput vtable')
+    # 3. PAC-verified HID bindings against the 24A446 fixture.
     abi = json.loads(abi_path.read_text())
-    slots = [(int(t, 16), int(d, 16)) for t, d in abi['slots']]
-    slide = int(abi['collection_slide'], 16)
-    pure = {i for i, (t, _) in enumerate(slots) if t == PURE_TARGET}
-    require(len(pure) >= 1, f'no pure slots derived (PURE_TARGET={hex(PURE_TARGET)})')
+    bindings, slots, bind_objs = bind_hid_abi(
+        nhi_obj, '__ZTV14NativeHidInput', abi, out, triple, ios_sdk,
+        base_token='11IOHIDDevice',
+        data_syms={'__ZN11IOHIDDevice10gMetaClassE', '__ZTV11IOHIDDevice'},
+        stem_prefix='iceland-hid')
 
-    # --- Compile iceland HID probe ---
+    # 4. Late object: strip mod_init + globalize the static initializer so the
+    #    force-loaded archive's NativeHidInput constructor runs via native_hid_static_init
+    #    (IcelandHidProbe.cpp:22 asm alias -> __GLOBAL__sub_I_NativeHidInput.cpp).
+    nhi_late = out / 'NativeHidInput.late.o'
+    strip_mod_init(objcopy, nhi_obj, nhi_late, 'NativeHidInput.cpp')
+
+    # 5. iceland package probes. Untested sources compile with warnings visible but
+    #    non-fatal (werror=False), mirroring fuxi's -Wno-error precedent for external
+    #    driver sources (build-fuxi-touch-hid-27.py:474,635); real errors still fail.
+    probe_inc = ['-Wno-deprecated-declarations', '-I', touch_dir, '-I', geni_spi_dir]
     hid_probe_obj = out / 'IcelandHidProbe.o'
-    run([clang_bin, '--target=' + triple,
-         '-c', str(touch_dir / 'IcelandHidProbe.cpp'), '-o', str(hid_probe_obj),
-         '-Wno-deprecated-declarations',
-         '-I', str(headers), '-idirafter', str(sdk_kernel),
-         '-Oz', '-Wall', '-Wextra', '-Wno-unused-parameter',
-         '-Wno-unused-but-set-variable', '-fno-stack-protector'],
-        cwd=device)
+    compile_from_record(cxx_rec, touch_dir / 'IcelandHidProbe.cpp', hid_probe_obj, tree, ios_sdk,
+                        extra=probe_inc, is_cpp=True, werror=False)
 
-    # --- Compile touch probe + NvtProtocol + GeniSpi ---
     touch_probe_obj = out / 'IcelandTouchProbe.o'
-    run([clang_bin, '--target=' + triple,
-         '-c', str(touch_dir / 'IcelandTouchProbe.cpp'), '-o', str(touch_probe_obj),
-         '-I', str(touch_dir), '-I', str(geni_spi_dir),
-         '-I', str(headers), '-idirafter', str(sdk_kernel),
-         '-Oz', '-Wall', '-Wextra', '-Wno-unused-parameter',
-         '-Wno-unused-but-set-variable', '-fno-stack-protector'],
-        cwd=device)
+    compile_from_record(cxx_rec, touch_dir / 'IcelandTouchProbe.cpp', touch_probe_obj, tree, ios_sdk,
+                        extra=probe_inc, is_cpp=True, werror=False)
+
+    buttons_obj = out / 'IcelandButtonsProbe.o'
+    compile_from_record(cxx_rec, power_dir / 'IcelandButtonsProbe.cpp', buttons_obj, tree, ios_sdk,
+                        extra=probe_inc, is_cpp=True, werror=False)
 
     nvt_obj = out / 'IcelandNvtProtocol.o'
-    run([clang_bin, '--target=' + triple,
-         '-c', str(touch_dir / 'IcelandNvtProtocol.c'), '-o', str(nvt_obj),
-         '-I', str(touch_dir),
-         '-Oz', '-Wall', '-Wextra', '-Wno-unused-parameter', '-fno-stack-protector'],
-        cwd=device)
+    compile_from_record(c_rec, touch_dir / 'IcelandNvtProtocol.c', nvt_obj, tree, ios_sdk,
+                        extra=['-I', touch_dir], is_cpp=False, werror=False)
 
     geni_obj = out / 'GeniSpi.o'
-    run([clang_bin, '--target=' + triple,
-         '-c', str(geni_spi_dir / 'GeniSpi.c'), '-o', str(geni_obj),
-         '-I', str(geni_spi_dir),
-         '-Oz', '-Wall', '-Wextra', '-Wno-unused-parameter', '-fno-stack-protector'],
-        cwd=device)
+    compile_from_record(c_rec, geni_spi_dir / 'GeniSpi.c', geni_obj, tree, ios_sdk,
+                        extra=['-I', geni_spi_dir], is_cpp=False, werror=False)
 
-    # --- Compile buttons probe ---
-    # RootDomain.h / getPMRootDomain resolve via recipe -I EXPORT_HDRS paths.
-    buttons_obj = out / 'IcelandButtonsProbe.o'
-    run([clang_bin, '--target=' + triple,
-         '-c', str(power_dir / 'IcelandButtonsProbe.cpp'), '-o', str(buttons_obj),
-         '-Wno-deprecated-declarations',
-         '-I', str(headers), '-idirafter', str(sdk_kernel),
-         '-Oz', '-Wall', '-Wextra', '-Wno-unused-parameter',
-         '-Wno-unused-but-set-variable', '-fno-stack-protector'],
-        cwd=device)
-
-    # --- Minimal iceland_power_probe dispatcher ---
-    # Strong extern "C" definition that calls iceland_buttons_probe only.
-    # Matches the real chain: IcelandLegacyDisplayProbe -> iceland_power_probe
-    # -> iceland_buttons_probe. No stubs needed for dark-charge hooks or
-    # iceland_input_boost (weak_import, auto-resolve to null).
+    # 6. Minimal iceland_power_probe dispatcher (strong extern "C"). Matches the real
+    #    chain IcelandLegacyDisplayProbe -> iceland_power_probe -> iceland_buttons_probe.
+    #    IcelandPlatformPower.cpp / IcelandSleep.cpp are NOT compiled. No stubs needed
+    #    for weak-import hooks (iceland_input_boost, native_touch_set_sink, etc.) — they
+    #    auto-resolve to null; native_touch_set_sink/native_buttons_set_sink are defined
+    #    by the touch/buttons probes above.
     dispatcher_src = out / 'iceland_power_dispatcher.cpp'
     dispatcher_src.write_text(
         'extern "C" {\n'
@@ -384,89 +467,52 @@ def main():
         'void iceland_power_probe(void) { iceland_buttons_probe(); }\n'
         '}\n')
     dispatcher_obj = out / 'iceland_power_dispatcher.o'
-    run([clang_bin, '--target=' + triple,
-         '-c', str(dispatcher_src), '-o', str(dispatcher_obj),
-         '-Oz', '-fno-stack-protector'],
-        cwd=device)
+    compile_from_record(cxx_rec, dispatcher_src, dispatcher_obj, tree, ios_sdk,
+                        extra=[], is_cpp=True, werror=True)
 
-    # --- Firmware embed: fw_raw[0x50:] into __DATA,__firmware ---
-    # _iceland_touch_fw / _iceland_touch_fw_size (matching build_touch.py offset).
-    fw_raw = firmware_path.read_bytes()
-    require(len(fw_raw) > 0x50, f'firmware too small: {len(fw_raw)} bytes (need > 0x50)')
+    # 7. Firmware embed: fw_raw[0x50:] into __DATA,__firmware as _iceland_touch_fw /
+    #    _iceland_touch_fw_size (matching build_touch.py's offset logic).
     fw_payload = fw_raw[0x50:]
+    fw_payload_path = out / 'iceland_touch_fw_payload.bin'
+    fw_payload_path.write_bytes(fw_payload)
     fw_obj_src = out / 'iceland_touch_fw.S'
     fw_obj_src.write_text(
         f'\t.section __DATA,__firmware\n'
-        f'\t.globl _iceland_touch_fw\n'
-        f'_iceland_touch_fw:\n'
-        f'\t.incbin "{firmware_path}"\n'  # full image; offset handled below
-        f'\t.globl _iceland_touch_fw_size\n'
-        f'_iceland_touch_fw_size:\n'
-        f'\t.long {len(fw_payload)}\n')
-    # NOTE: .incbin embeds the full file from offset 0. To embed fw_raw[0x50:],
-    # we use a two-step: copy the payload to a temp file, then incbin that.
-    fw_payload_path = out / 'iceland_touch_fw_payload.bin'
-    fw_payload_path.write_bytes(fw_payload)
-    fw_obj_src.write_text(
-        f'\t.section __DATA,__firmware\n'
+        f'\t.p2align 3\n'
         f'\t.globl _iceland_touch_fw\n'
         f'_iceland_touch_fw:\n'
         f'\t.incbin "{fw_payload_path}"\n'
+        f'\t.p2align 2\n'
         f'\t.globl _iceland_touch_fw_size\n'
         f'_iceland_touch_fw_size:\n'
         f'\t.long {len(fw_payload)}\n')
     fw_obj = out / 'iceland_touch_fw.o'
-    run([*asm_base, '-c', str(fw_obj_src), '-o', str(fw_obj)], cwd=device)
+    run(['xcrun', 'clang', '-target', triple, '-isysroot', ios_sdk,
+         '-c', fw_obj_src, '-o', fw_obj])
 
-    # --- Late objects: NativeHidInput.late.a + NativeHidTouch.late.a ---
-    # strip_mod_init removes __DATA,__mod_init_func and globalizes the static
-    # initializer so the force-loaded archive's constructors run.
-    native_late = out / 'NativeHidInput.late.o'
-    strip_mod_init(objcopy, native_obj, native_late, 'NativeHidInput.cpp')
+    # 8. Archive (xcrun ar rcs; fuxi pattern).
+    archive = out / 'libIcelandTouchHid.a'
+    archive.unlink(missing_ok=True)
+    objects = [
+        nhi_late, *bind_objs,
+        hid_probe_obj, touch_probe_obj, nvt_obj, geni_obj, buttons_obj,
+        dispatcher_obj, fw_obj,
+    ]
+    run(['xcrun', 'ar', 'rcs', archive, *objects])
 
-    touch_late = out / 'NativeHidTouch.late.o'
-    # Bundle touch-side objects into one late archive member set.
-    run([objcopy, str(touch_probe_obj), str(touch_late)])
-    globalize_macho_symbol(touch_late, '_iceland_touch_probe')
-
-    # --- Create archives ---
-    lib_archive = out / 'libIcelandTouchHid.a'
-    if lib_archive.exists():
-        lib_archive.unlink()
-    # ar records each member's mtime; without this the archives change on every
-    # build and the release reference never hits its cache. Use a fixed mtime.
-    ar = shutil.which('llvm-ar') or '/opt/homebrew/opt/llvm/bin/llvm-ar'
-    run([ar, 'rcs', str(lib_archive),
-         str(native_late), str(hid_probe_obj), str(touch_late),
-         str(nvt_obj), str(geni_obj), str(buttons_obj), str(dispatcher_obj),
-         str(fw_obj)],
-        cwd=device)
-
-    # Late archives for the kernel's force-load path.
-    native_late_a = out / 'NativeHidInput.late.a'
-    if native_late_a.exists():
-        native_late_a.unlink()
-    run([ar, 'rcs', str(native_late_a), str(native_late)], cwd=device)
-
-    touch_late_a = out / 'NativeHidTouch.late.a'
-    if touch_late_a.exists():
-        touch_late_a.unlink()
-    run([ar, 'rcs', str(touch_late_a), str(touch_late)], cwd=device)
-
-    # --- Build report ---
-    report = {
-        'archive': str(lib_archive),
-        'archive_sha256': sha(lib_archive),
-        'native_late': str(native_late_a),
-        'touch_late': str(touch_late_a),
+    (out / 'build-report.json').write_text(json.dumps({
+        'kernelcache_sha256': abi['kernelcache_sha256'],
+        'vtable': abi['vtable'],
+        'slots': len(slots),
+        'bindings': {n: hex(v) for n, v in sorted(bindings.items())},
+        'archive': str(archive),
+        'archive_sha256': sha(archive),
         'firmware': str(firmware_path),
         'firmware_sha256': sha(firmware_path),
+        'firmware_payload_bytes': len(fw_payload),
         'abi_fixture': str(abi_path),
-        'abi_sha256': sha(abi_path),
         'triple': triple,
-        'slide': hex(slide),
-        'pure_slots': sorted(pure),
-        'slots': len(slots),
+        'slide': hex(int(abi['collection_slide'], 16)),
         'sources': {
             'NativeHidInput.cpp': str(sheng_hid),
             'IcelandHidProbe.cpp': str(touch_dir / 'IcelandHidProbe.cpp'),
@@ -475,12 +521,11 @@ def main():
             'GeniSpi.c': str(geni_spi_dir / 'GeniSpi.c'),
             'IcelandButtonsProbe.cpp': str(power_dir / 'IcelandButtonsProbe.cpp'),
         },
-    }
-    report_path = out / 'build-report.json'
-    report_path.write_text(json.dumps(report, indent=2) + '\n')
-    print(f'[iceland-touch-24A446] archive: {lib_archive}')
-    print(f'[iceland-touch-24A446] sha256: {report["archive_sha256"]}')
-    print(f'[iceland-touch-24A446] report: {report_path}')
+    }, indent=2) + '\n')
+    print(f'Built iceland touch/HID/buttons archive on iPadOS 27.0.1 24A446: '
+          f'{len(bindings)} IOHIDDevice bindings, {len(objects)} objects')
+    print(f'  archive: {archive}')
+    print(f'  sha256:  {sha(archive)}')
 
 
 if __name__ == '__main__':
