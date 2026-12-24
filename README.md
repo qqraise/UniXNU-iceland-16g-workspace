@@ -137,3 +137,14 @@ brew install python llvm lld cmake ninja dtc mtools
 - **QSH 传感器/ALS 与方向**：`build_sensors.py` 编入 QcomQrtr/ShengQrtr/ShengAls/ShengTftp/ShengFastRpc/ShengAlsHidService（26C5035r ABI fixture）与 `IcelandOrientation.c`；`als=2` 默认开启，ALS HID 增加 juniorWee 风格 `als-calm` 防抖（默认 40%，1500/3000 ms）；ADSP 启动前调用 `sheng_qrtr_start`，`IcelandHidProbe` 启动 `ShengAlsHidService`，`IcelandBacklight` 联动 ALS 显示/手动通知；`IcelandOrientation` 以独立 QRTR port 0x4002 请求 25 Hz 加速度计并运行 250 ms 保持整数方向状态机。
 - **自动旋屏与触控旋转**：新增 [`tools/iceland-rotated/`](tools/iceland-rotated)（MonitorPanel `MPDisplay -setOrientation:` + `CGDisplayRotation` 回读、`iceland-rotate=0..3` 默认 3、锁定读取 `org.iceland.rotated/Locked`）；`IcelandTouchProbe` 增加 90/180/270 手指与笔坐标旋转，`ShengHidInput/NativeHidInput.cpp` 在竖屏时交换 HID X/Y 量程（30480/20320 ↔ 20320/30480）。
 - **验证**：`apply-m5-fixes.sh` 幂等应用 4 份补丁并复制 ABI fixture；`check-m5-config.py`、`check-pac.py`（含 326 槽 `IOHIDEventService` vtable）、`check-undef.py`、`build-opensource.sh` 与 `check-publishable.sh --all` 全绿；Gate 6 真机验收（ErhaiStatus/自动旋屏/ALS/80% 充电/休眠/4h 稳定性/Android 回切）按 runbook 执行。
+
+---
+
+## iPadOS 27.0.1（`24A446`）移植（并行线，严格零二进制）
+
+完整计划见 [`PLAN.md`](PLAN.md)，宿主机验证报告见 [`docs/phase1-ipados27-verification.md`](docs/phase1-ipados27-verification.md)：
+
+- **工作区隔离**：iPadOS 工作在 `checkouts-ipados27/` 与 `device-ipados27/`（board/defconfig/patches/package/scripts overlay），不触碰 macOS `checkouts/`；入口 `./scripts/setup-workspace-ipados27.sh` 与 `./scripts/build-opensource-ipados27.sh`。
+- **Phase 1（Gate 1.1–1.3 宿主机通过）**：`arm64e` + 4 KiB 页、113 补丁 0 冲突；archives 01–12 零 undefined-symbol 块；预链接内核 98,025,472 B MH_FILESET（sha `5f47c53f...`）；`check-pac.py`（24A446 适配）/`check-undef.py` 全绿。Gate 1.4/1.5（fastboot 冷启 / 用户态桌面）需真机。
+- **Phase 2（多点触控 + 物理按键，文件级进行中）**：调研与决策已完成（PLAN.md §5.5、[`.todo-phase2.md`](.todo-phase2.md)）；`build-iceland-touch-24A446.py` 重写、board/defconfig 接线、ADT buttons 节点与 Gate 2.1 待实跑；真机关卡 2.2/2.3 依赖 1.4/1.5。
+- **固件与 ABI 数据**：一律 Git 外（`inputs/`、`*.img` 已 ignore）；触控固件当前为 4096 B 全零占位，真实 `FW_NT36536_HUAXING.img` 待真机就绪后从设备 `odm:/firmware/tp/25926/` 拉取。

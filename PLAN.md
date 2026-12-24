@@ -170,6 +170,25 @@
 - [ ] **Gate 2.2（硬件初始化与坐标上报）**：内核日志确认 `NT36536` 固件下载成功、IRQ 856 中断触发正常，手指按压时打印正确 `(x, y)` 触点坐标且无 SPI 超时/中断风暴。
 - [ ] **Gate 2.3（SpringBoard 真机交互）**：能通过触摸滑动解锁、切换主屏、点击“设置”应用并上下滚动；物理电源键可息屏/亮屏或呼出关机界面，音量键可弹出音量条。
 
+### 5.5 Phase 2 进度记录（2026-12-24：文件级调研完成，实施待启动）
+
+> 任务清单见 [`.todo-phase2.md`](.todo-phase2.md)。Gate 2.2/2.3 需真机，串行依赖 Gate 1.4/1.5；本节仅记录无需真机的文件级成果。
+
+- [x] **调研与决策全部完成**（关键事实已固化，实施直接照此执行）：
+  - **HID fixture**：`checkouts-ipados27/UniXNU-sheng/scripts/hid-device-24A446.json` 校验通过（207 槽、pure slot 180=`0xfffffe000b5a7f7c`、kernelcache sha `38e6d9fa...`、**无 `pure_target` 键** → 脚本改用常量）；待暂存为 `device-ipados27/package/hid-device-24A446.json`（overlay 与 checkout 字节一致）。
+  - **绑定策略**：按 vtable 槽位绑定，镜像 fuxi `bind_hid_abi_multi`（单对 `(NativeHidInput.o, '__ZTV14NativeHidInput')`、`base_token='11IOHIDDevice'`、data_syms=`{__ZN11IOHIDDevice10gMetaClassE, __ZTV11IOHIDDevice}`），保留 discriminator 回退分支；实测编译对象 207 槽零 None、零 diversity 失配、无 base IOHIDDevice 未定义符号（回退可能永不触发，仍保留）。
+  - **编译配方已恢复并实跑 rc=0**：`IOPlatformExpert.cpo.json` recipe 回放（`json.loads(text.strip().rstrip(','))`、`cwd=rec['directory']`、`SDKROOT=iPhoneOS26.2.sdk`、`CCC_OVERRIDE_OPTIONS="# +-Wno-unknown-warning-option"`）+ 头文件 staging（`tree/refer/IOHIDFamily`→`IOKit/hid`、`IOHIDSystem`→`IOKit/hidsystem`、**macOS SDK** `TargetConditionals.h`、合成 `IOHIDEventTypes.h`）+ `-idirafter` macOS `Kernel.framework` Headers + `-DNATIVE_HID_SOURCE_API=1`（arm64e ptrauth 边缘路径保留，无 kEdge 改写——那是 Xiaomi-13 专属）。
+  - **源码解析**：`NativeHidInput.cpp` ← `device.parent/UniXNU-sheng/drivers/ShengHidInput`；`GeniSpi.c` ← `device.parent/UniXNU/drivers/QcomGeniSpi`（`tree/drivers/` 不 stage 二者；`local.toml` 仅锚定 Sheng 系，QcomGeniSpi 无锚点，由脚本直接解析）；探针 ← iceland `package/touch|power`；`ShengNovatekTouch` 仅作 catalog 依赖由 `archive_plan` dep 自动展开带入（镜像 fuxi，include 只加 `QcomGeniSpi`+`ShengHidInput`）。
+  - **按键**：仅编 `IcelandButtonsProbe.cpp`（recipe 回放）；`iceland_power_probe` 由触控 archive 提供最小强符号 dispatcher（只调 `iceland_buttons_probe`），不编 `IcelandPlatformPower.cpp`/`IcelandSleep.cpp`；weak-import 钩子（`iceland_input_boost`/`native_touch_set_sink`/`native_buttons_set_sink`/`native_hid_input_results`）自动解析为 null，无需 stub（后两者实际由探针定义）。
+  - **工具链**：`llvm-objcopy` 用 `/opt/homebrew/opt/llvm/bin`（显示脚本 L187 的 `/opt/unixnu-linux` 回退本机不可用，需一并修复）；`strip_mod_init` = `llvm-objcopy --remove-section=__DATA,__mod_init_func --globalize-symbol=__GLOBAL__sub_I_NativeHidInput.cpp`（供 `native_hid_static_init` asm 别名解析）；归档 `xcrun ar rcs`。
+  - **固件**：占位 `inputs/touch-fw/FW_NT36536_HUAXING.img`（4096 B 全零，Git 外）已就位并通过 `len > 0x50+0x250` 检查；嵌入 `fw_raw[0x50:]` 至 `__DATA,__firmware`（`_iceland_touch_fw`/`_iceland_touch_fw_size`，`xcrun clang -target TRIPLE -isysroot ios_sdk -c` 汇编）；真实固件待真机从 `odm:/firmware/tp/25926/` 拉取。
+- [ ] **实施待办（文件级，无需真机）**：
+  - 重写 `device-ipados27/scripts/build-iceland-touch-24A446.py`（当前草稿含 L242 f-string 语法错误，已提交存档；`object_vtable` 读原始段字节而非重定位、无槽位绑定、手写编译命令、固件 `.S` 重复写入、`globalize_macho_symbol` 损坏等缺陷均需按上述配方重建）。
+  - `board-ipados27.toml` 接线：`[components].include` += `QcomGeniSpi`+`ShengHidInput`；`archives` += `device:scripts/build-iceland-touch-24A446.py`；`[kernel.embedded_components] ShengHidInput = "device:scripts/build-iceland-touch-24A446.py"`；ADT buttons 节点（照 fuxi board.toml L307–315）；`kernel_args` += §5.4 所列 6 项（保持 <1000 B）。
+  - `iceland_ipados27_4k_defconfig`：`CONFIG_XNU_EXTRA_LD_ARCHIVES` 追加 `-Wl,-force_load,{tree}/build/iceland-touch-hid/libIcelandTouchHid.a`。
+  - 移除显示脚本 fallback stub（`iceland_hid_probe` L531 / `iceland_touch_probe` L532 / `iceland_power_probe` L537），重建显示 archive + 内核，避免与触控 archive 重复强定义。
+- [ ] **Gate 2.1（编译与 PAC vtable）实跑**：`libIcelandTouchHid.a` 产出 + `check-pac.py --abi-suffix 24A446`（`__ZTV14NativeHidInput` 207/207 槽）+ `check-undef.py` 全绿。
+
 ---
 
 ## 六、Phase 3 详细改造清单（Adreno 840 GPU 加速 & DPU 13.0 直扫）
