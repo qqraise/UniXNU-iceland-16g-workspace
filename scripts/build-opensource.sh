@@ -23,11 +23,13 @@ TREE="$OUT/tree"
 echo "==> [0/5] Publishable workspace gate..."
 "$WS_ROOT/scripts/check-publishable.sh" --all
 
-echo "==> Applying Phase M0/M2/M3 source fixes (GopFramebuffer pin, UEFI 16GB map, patch series, UniXNU#1, RamBlock#1, GPU/DP, AWDL/Apple Account/AKS)..."
+echo "==> Applying Phase M0-M5 source fixes (GopFramebuffer pin, UEFI 16GB map, patch series, GPU/DP, AWDL/Account, camera/video/stylus/UFS, M5 telemetry/QSH UX)..."
 "$WS_ROOT/scripts/apply-m0-fixes.sh"
 "$WS_ROOT/scripts/apply-m2-fixes.sh"
 "$WS_ROOT/scripts/apply-m3-fixes.sh"
 "$WS_ROOT/scripts/apply-m4-fixes.sh"
+"$WS_ROOT/scripts/apply-m5-fixes.sh"
+python3 "$WS_ROOT/scripts/checks/check-m5-config.py"
 
 # Phase M3: inject per-device random serial/MLB/ROM from local/identity for this build
 # (restored to placeholders by the EXIT trap in board-identity.sh).

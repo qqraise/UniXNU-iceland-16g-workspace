@@ -1,0 +1,3076 @@
+--- a/package/adreno840/IcelandGpuPower.cpp
++++ b/package/adreno840/IcelandGpuPower.cpp
+@@ -870,6 +870,7 @@
+ static uint32_t gDcvsLevel, gDcvsChanges;
+ static volatile uint32_t gGpuLiveMHz = 0;
+ static volatile uint32_t gGpuLiveMaxMHz = 1200;
++static volatile uint32_t gGpuLiveLimitMHz = 1200;
+ static volatile uint32_t gGpuLiveBusyPct = 0;
+ static volatile int32_t  gGpuLiveTempDeci = -1000;
+ static volatile uint32_t gGpuLivePerfLvl = 0;
+@@ -948,6 +949,7 @@
+     gwr(nullptr, IGM_WIN_GMU, IGM_GMU(IGM_POWER_COUNTER_ENABLE), 1);
+     if (gpuDcvsVote(cur, 3u)) gDcvsLevel = cur;
+     __atomic_store_n(&gGpuLiveMaxMHz, ihf_gpu_levels[topMax].khz / 1000u, __ATOMIC_RELEASE);
++    __atomic_store_n(&gGpuLiveLimitMHz, ihf_gpu_levels[topMax].khz / 1000u, __ATOMIC_RELEASE);
+     __atomic_store_n(&gGpuLiveMHz, ihf_gpu_levels[cur].khz / 1000u, __ATOMIC_RELEASE);
+     __atomic_store_n(&gGpuLivePerfLvl, cur, __ATOMIC_RELEASE);
+     IOLog("iceland-gpu: SM8850P DCVS 120Hz on levels %u..%u (%u..%u MHz), start %u MHz\n", minLevel, topMax,
+@@ -1118,6 +1120,7 @@
+                            (__atomic_load_n(&iceland_pm_lpm, __ATOMIC_RELAXED) != 0u);
+         uint32_t top = (thermalTop < topMax) ? thermalTop : topMax;
+         if (lpmOn && uiFloorLvl < top) top = uiFloorLvl;
++        __atomic_store_n(&gGpuLiveLimitMHz, ihf_gpu_levels[top].khz / 1000u, __ATOMIC_RELEASE);
+         const bool inputActive = (t < __atomic_load_n(&gGpuInputBoostUntil, __ATOMIC_ACQUIRE));
+         const bool uiActive = inputActive || uiBurstActive;
+         uint32_t floor = minLevel;
+@@ -1826,6 +1829,10 @@
+     }
+ }
+ 
++extern "C" uint32_t iceland_gpu_limit_mhz(void) {
++    return __atomic_load_n(&gGpuLiveLimitMHz, __ATOMIC_ACQUIRE);
++}
++
+ extern "C" void iceland_gpu_telemetry(uint32_t out[6]) {
+     if (!out) return;
+     out[0] = __atomic_load_n(&gGpuLiveMHz, __ATOMIC_ACQUIRE);
+--- a/package/audio/IcelandAdspProbe.cpp
++++ b/package/audio/IcelandAdspProbe.cpp
+@@ -25,6 +25,7 @@
+ #include "QcomSmp2p.h"
+ #include "ShengAdsp.h"
+ int sheng_fw_open(const char *path, void **handle, uint64_t *size);
++void sheng_qrtr_start(void) __attribute__((weak_import));
+ int sheng_fw_read(void *handle, uint64_t offset, void *to, size_t length);
+ void sheng_fw_close(void *handle);
+ int armcpu_spi_attach(uint32_t, bool, void (*)(void *), void *, uint32_t *, uint64_t *) __attribute__((weak_import));
+@@ -968,6 +969,7 @@
+     IOLog("iceland-adsp: spawning worker mode=%u\n", mode);
+     if (!gClientLock) gClientLock = IOLockAlloc();
+     if (!gRpmhLock) gRpmhLock = IOLockAlloc();
++    if (mode >= 2u && &sheng_qrtr_start) sheng_qrtr_start();
+     thread_t th = nullptr;
+     kern_return_t kr = kernel_thread_start(adspWorker, reinterpret_cast<void *>(static_cast<uintptr_t>(mode)), &th);
+     if (kr == KERN_SUCCESS) thread_deallocate(th);
+--- a/package/build-iceland-legacy-display.py
++++ b/package/build-iceland-legacy-display.py
+@@ -688,6 +688,17 @@
+     power_objs = build_power_objects(
+         tree=tree, pkg=pkg, out=out, objcopy=objcopy,
+         compile_c=compile_c, compile_cpp=compile_cpp, make_late=make_late, require=require, run=run,
++    )
++
++    # 6h2. OPD2513 SM8850P QSH sensors (ALS + accelerometer orientation, ErhaiStatus telemetry)
++    sys.path.insert(0, str(pkg / 'sensors'))
++    from build_sensors import build_sensors_objects
++    sensor_objs = build_sensors_objects(
++        tree=tree, pkg=pkg, out=out, slide=slide, abi_sha=abi['kernelcache_sha256'],
++        pure_target=PURE_TARGET, sdk=sdk, triple=triple, objcopy=objcopy,
++        compile_c=compile_c, compile_cpp=compile_cpp, assemble=assemble, make_late=make_late,
++        object_symbols=object_symbols, object_vtable=object_vtable, discriminator=discriminator,
++        require=require, run=run,
+     )
+ 
+     # 6i. MinimalAppleACM (software AppleCredentialManager for ARM64 without SEP, gated by acm=1|2|3)
+@@ -735,6 +746,7 @@
+         *wifi_objs,
+         *bt_objs,
+         *power_objs,
++        *sensor_objs,
+         *acm_objs,
+         *dp_objs,
+         *video_objs,
+--- a/package/power/IcelandBacklight.cpp
++++ b/package/power/IcelandBacklight.cpp
+@@ -57,6 +57,9 @@
+ void iceland_backlight_probe(void);
+ void iceland_backlight_sleep(bool dark);
+ void iceland_backlight_display_power(bool on);
++void sheng_als_notify_manual(int32_t nits_16_16) __attribute__((weak_import));
++void sheng_als_notify_display(int active) __attribute__((weak_import));
++int sheng_als_hid_active(void) __attribute__((weak_import));
+ }
+ 
+ namespace {
+@@ -307,8 +310,41 @@
+ 
+     static inline const OSMetaClass *gAppleClass = nullptr;
+     static inline bool gImpersonating = false;
++    static inline IcelandBacklight *gInstance = nullptr;
+ 
+     static uint64_t nowAbs() { return mach_absolute_time(); }
++
++    static uint32_t levelForNitsFixed(int32_t fixed) {
++        if (fixed <= 0) return 0u;
++        const uint64_t scale = (uint64_t)kMaxNits << 16;
++        const uint64_t sc = ((uint64_t)(uint32_t)fixed * kMaxLevel + scale / 2ULL) / scale;
++        return sc < 1u ? 1u : (sc > kMaxLevel ? kMaxLevel : (uint32_t)sc);
++    }
++    static int32_t nitsFixedForLevel(uint32_t lvl) {
++        if (lvl > kMaxLevel) lvl = kMaxLevel;
++        return (int32_t)(((uint64_t)lvl * kMaxNits * 65536ULL + kMaxLevel / 2u) / kMaxLevel);
++    }
++    static bool displayActiveNow() {
++        return __atomic_load_n(&gSystemAsleep, __ATOMIC_ACQUIRE) == 0u &&
++               __atomic_load_n(&gDisplayOff, __ATOMIC_ACQUIRE) == 0u &&
++               __atomic_load_n(&gClamshellDark, __ATOMIC_ACQUIRE) == 0u;
++    }
++public:
++    static IOReturn alsKick(OSObject *owner, void *, void *, void *, void *) {
++        IcelandBacklight *self = OSDynamicCast(IcelandBacklight, owner);
++        if (self && self->reqTimer) self->reqTimer->setTimeoutUS(1);
++        return kIOReturnSuccess;
++    }
++    static void applyAls(int32_t nits_16_16) {
++        IcelandBacklight *self = __atomic_load_n(&gInstance, __ATOMIC_ACQUIRE);
++        if (!self || !self->published || !self->loop || !self->reqTimer || nits_16_16 <= 0) return;
++        const uint32_t goal = levelForNitsFixed(nits_16_16);
++        if (!goal) return;
++        const uint32_t ms = 300u;
++        __atomic_store_n(&gRequest, (1ULL << 63) | ((uint64_t)goal << 16) | ms, __ATOMIC_RELEASE);
++        (void)self->loop->runAction(&IcelandBacklight::alsKick, self);
++    }
++private:
+ 
+     void applyCurrent(bool force = false) {
+         if (level > 0u) lastLitLevel = level;
+@@ -320,7 +356,11 @@
+         IcelandBacklight *self = static_cast<IcelandBacklight *>(owner);
+         if (!self) return;
+         uint64_t r = __atomic_exchange_n(&gRequest, 0ULL, __ATOMIC_ACQ_REL);
+-        if (r >> 63) self->beginFade((uint32_t)((r >> 16) & 0xffffu), (uint32_t)(r & 0xffffu));
++        if (r >> 63) {
++            const uint32_t goal = (uint32_t)((r >> 16) & 0xffffu);
++            self->publishParams(goal);
++            self->beginFade(goal, (uint32_t)(r & 0xffffu));
++        }
+     }
+ 
+     static void powerFired(OSObject *owner, IOTimerEventSource *) {
+@@ -345,6 +385,7 @@
+         __atomic_store_n(&gWaking, 0u, __ATOMIC_RELEASE);
+         __atomic_store_n(&gSystemAsleep, 0u, __ATOMIC_RELEASE);
+         __atomic_store_n(&gDisplayOff, 0u, __ATOMIC_RELEASE);
++        if (&sheng_als_notify_display) sheng_als_notify_display(displayActiveNow() ? 1 : 0);
+         if (self->level == 0u) {
+             self->level = self->from = self->to = (self->lastLitLevel > 0u) ? self->lastLitLevel : kDefaultLevel;
+             self->publishParams(self->level);
+@@ -441,6 +482,7 @@
+ 
+     void publishService() {
+         published = true;
++        __atomic_store_n(&gInstance, this, __ATOMIC_RELEASE);
+         int32_t rd = gInitLevel[0] > 0 ? gInitLevel[0] : gInitLevel[1];
+         if (rd > (int32_t)kMaxLevel) rd = (int32_t)kMaxLevel;
+         level = from = to = lastLitLevel = (rd > 0) ? (uint32_t)rd : kDefaultLevel;
+@@ -579,15 +621,11 @@
+         }
+         uint32_t goal = __atomic_load_n(&gCurrentLevel, __ATOMIC_ACQUIRE);
+         uint32_t ms = 0;
++        int32_t manualNits = 0;
+         if (OSNumber *nits = OSDynamicCast(OSNumber, dict->getObject("brightness-nits"))) {
+-            int32_t fixed = (int32_t)nits->unsigned32BitValue();
+-            if (fixed <= 0) {
+-                goal = 0;
+-            } else {
+-                uint64_t scale = (uint64_t)kMaxNits << 16;
+-                uint64_t sc = ((uint64_t)fixed * kMaxLevel + scale / 2ULL) / scale;
+-                goal = sc < 1 ? 1u : (sc > kMaxLevel ? kMaxLevel : (uint32_t)sc);
+-            }
++            const int32_t fixed = (int32_t)nits->unsigned32BitValue();
++            goal = levelForNitsFixed(fixed);
++            manualNits = fixed;
+         } else if (OSNumber *brt = OSDynamicCast(OSNumber, dict->getObject("brightness"))) {
+             int32_t v = (int32_t)brt->unsigned32BitValue();
+             goal = v < 0 ? 0u : ((uint32_t)v > kMaxLevel ? kMaxLevel : (uint32_t)v);
+@@ -595,9 +633,12 @@
+                 ms = (uint32_t)(((uint64_t)fp->unsigned32BitValue() * 1000ULL) >> 16);
+                 if (ms > 5000u) ms = 5000u;
+             }
++            if (goal > 0u) manualNits = nitsFixedForLevel(goal);
+         } else {
+             return kIOReturnSuccess;
+         }
++        const bool alsHidOwned = &sheng_als_hid_active && sheng_als_hid_active();
++        if (&sheng_als_notify_manual && manualNits > 0 && !alsHidOwned) sheng_als_notify_manual(manualNits);
+         setCount++;
+         if (setCount <= 12u) {
+             iceland_power_log("[backlight] set #%u goal=%u ms=%u (writes=%u errs=%u)\n",
+@@ -605,7 +646,6 @@
+         }
+         __atomic_store_n(&gRequest, (1ULL << 63) | ((uint64_t)goal << 16) | ms, __ATOMIC_RELEASE);
+         reqTimer->setTimeoutUS(1);
+-        publishParams(goal);
+         return kIOReturnSuccess;
+     }
+ };
+@@ -626,6 +666,7 @@
+     if (dark) {
+         __atomic_store_n(&gWaking, 0u, __ATOMIC_RELEASE);
+         __atomic_store_n(&gSystemAsleep, 1u, __ATOMIC_RELEASE);
++        if (&sheng_als_notify_display) sheng_als_notify_display(0);
+         // Write off synchronously right away so KTZ8869 is guaranteed dark before CPUs quiesce.
+         const bool ok = applyHardwareLevel(__atomic_load_n(&gCurrentLevel, __ATOMIC_ACQUIRE), true);
+         iceland_power_log("[backlight] system sleep -> panel dark (ok=%u)\n", ok ? 1u : 0u);
+@@ -649,6 +690,9 @@
+     if (!gTlmmVa) return;
+     const uint32_t v = dark ? 1u : 0u;
+     __atomic_store_n(&gClamshellDark, v, __ATOMIC_RELEASE);
++    if (&sheng_als_notify_display)
++        sheng_als_notify_display(!dark && __atomic_load_n(&gSystemAsleep, __ATOMIC_ACQUIRE) == 0u &&
++                                 __atomic_load_n(&gDisplayOff, __ATOMIC_ACQUIRE) == 0u);
+     const bool ok = applyHardwareLevel(__atomic_load_n(&gCurrentLevel, __ATOMIC_ACQUIRE), true);
+     iceland_power_log("[backlight] clamshell dark=%u ok=%u\n", v, ok ? 1u : 0u);
+ }
+@@ -658,6 +702,9 @@
+     const uint32_t off = on ? 0u : 1u;
+     const uint32_t prev = __atomic_exchange_n(&gDisplayOff, off, __ATOMIC_ACQ_REL);
+     if (prev == off) return;
++    if (&sheng_als_notify_display)
++        sheng_als_notify_display(on && __atomic_load_n(&gSystemAsleep, __ATOMIC_ACQUIRE) == 0u &&
++                                 __atomic_load_n(&gClamshellDark, __ATOMIC_ACQUIRE) == 0u);
+     iceland_power_log("[backlight] display power -> %s (asleep=%u)\n",
+                       on ? "ON" : "OFF", __atomic_load_n(&gSystemAsleep, __ATOMIC_ACQUIRE));
+     // If system wake is still waiting for 2 frames, let wakeTimer bring the panel up cleanly.
+@@ -669,6 +716,16 @@
+     }
+ }
+ 
++extern "C" void sheng_backlight_set_als(int32_t nits_16_16) {
++    IcelandBacklight::applyAls(nits_16_16);
++}
++
++extern "C" uint64_t sheng_als_now_ms(void) {
++    uint64_t ns = 0;
++    absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
++    return ns / NSEC_PER_MSEC;
++}
++
+ extern "C" void iceland_backlight_probe(void) {
+     unsigned enabled = 0;
+     if (!PE_parse_boot_argn("backlight", &enabled, sizeof enabled) || enabled == 0u) return;
+--- a/package/power/IcelandBatteryProbe.cpp
++++ b/package/power/IcelandBatteryProbe.cpp
+@@ -234,6 +234,7 @@
+     int adapter_mv, adapter_ma, adapter_watts;
+     int usb_type, usb_icl_ma, usb_max_ma;
+     int oplus_chg_type, oplus_pd_active, oplus_pd_svooc;
++    int hold_charge;
+ };
+ 
+ struct IcelandBattmgr {
+@@ -292,11 +293,15 @@
+ volatile int32_t  gLiveUsbType      = 0;
+ volatile int32_t  gLiveVbusMv       = 0;
+ volatile int32_t  gLivePdSvooc      = 0;
++volatile int32_t  gLiveChargeHeld   = 0;
+ volatile int32_t  gLastPdRc         = -999;
+ volatile int32_t  gLastFccRc        = -999;
+ volatile int32_t  gLastPpsRc        = -999;
+ volatile int32_t  gLastVoocRc       = -999;
+ volatile uint32_t gOemSetsTotal     = 0;
++// Phase M5: opt-in 80% battery charge limit (0 = off, 55..100 = stop charging at this SOC with 2% recharge hysteresis).
++volatile uint32_t gChargeLimitPct   = 0;
++volatile uint32_t gChargeLimitDirty = 0;
+ 
+ uint64_t battNowMs() {
+     uint64_t ns = 0;
+@@ -500,8 +505,24 @@
+         b->otg_ap_retry_ms = now;
+         b->otg_ap_en_due = 1u;
+     }
++}
++
++bool chargeLimitValid(uint32_t pct) {
++    return pct == 0u || (pct >= 55u && pct <= 100u);
+ }
+ 
++uint32_t bmChargeLimitPct(void) {
++    return __atomic_load_n(&gChargeLimitPct, __ATOMIC_ACQUIRE);
++}
++
++bool bmLimitHeld(const IcelandBattmgr *b, uint32_t limitPct) {
++    if (limitPct == 0u || !((b->valid >> BmCapacity) & 1u)) return false;
++    const int32_t soc = (b->value[BmCapacity] + 50) / 100;
++    // Stop at the limit and stay stopped until the battery falls 2% below it (or the limit is cleared).
++    return soc >= (int32_t)limitPct ||
++           (b->chg_stopped && soc > (int32_t)limitPct - 2);
++}
++
+ void bmCheckLimit(IcelandBattmgr *b) {
+     const bool online = ((b->valid >> BmUsbOnline) & 1u) && b->value[BmUsbOnline] != 0;
+     const bool ownBus = (&iceland_usb_sourcing_vbus && iceland_usb_sourcing_vbus()) || (b->otg_boost_on != 0u);
+@@ -542,6 +563,13 @@
+     const bool unsafe = (tempC < -10 || tempC >= 53 || (battMv > 4550) || (vbusMv > 12800));
+     if (unsafe) {
+         if (!b->chg_stopped && !b->chg_en_due) b->chg_en_due = 2u; // 2 = disable (0)
++        return;
++    }
++    // Phase M5 charge limit: hold charging below the user's limit (default off; toggled via
++    // ErhaiStatus / IcelandTelemetry charge-limit-request, or boot-arg charge-limit=<55..100>).
++    const uint32_t limitPct = bmChargeLimitPct();
++    if (bmLimitHeld(b, limitPct)) {
++        if (!b->chg_stopped && !b->chg_en_due && b->oem_in_flight_prop != kOemPropChgEn) b->chg_en_due = 2u;
+         return;
+     }
+     // While SuperVOOC 2:1 charge pump is active, PMIC main buck is intentionally suspended by
+@@ -957,6 +985,7 @@
+         if (s->adapter_ma < 0) s->adapter_ma = 0;
+         s->adapter_watts = (int)(((int64_t)s->adapter_mv * s->adapter_ma + 500000) / 1000000);
+     }
++    s->hold_charge = bmLimitHeld(b, bmChargeLimitPct()) ? 1 : 0;
+ }
+ 
+ struct Win { IOMemoryMap *map = nullptr; volatile uint8_t *va = nullptr; };
+@@ -1167,10 +1196,48 @@
+                 if (mv) { adapter->setObject(kIOPMPSAdapterDetailsVoltage, mv); mv->release(); }
+                 if (ma) { adapter->setObject(kIOPMPSAdapterDetailsAmperageKey, ma); ma->release(); }
+             }
++            if (OSString *desc = OSString::withCString(svCpActive ? "SuperVOOC" : "USB-C")) {
++                adapter->setObject(kIOPMPSAdapterDetailsDescriptionKey, desc);
++                desc->release();
++            }
+             const OSSymbol *k = OSSymbol::withCString(kIOPMPSAdapterDetailsKey);
+             if (k) setPSProperty(k, adapter);
+             OSSafeReleaseNULL(k);
+             adapter->release();
++        }
++        {
++            // Standard Apple PowerTelemetryData consumed by ErhaiStatus and other monitors.
++            OSDictionary *tel = OSDictionary::withCapacity(6);
++            if (tel) {
++                auto putN = [&](const char *k, int64_t v) {
++                    if (OSNumber *n = OSNumber::withNumber((unsigned long long)(uint32_t)v, 32)) {
++                        tel->setObject(k, n); n->release();
++                    }
++                };
++                int32_t inMv = 0, inMa = 0, inMw = 0;
++                if (sv.vbus_mv > 0) inMv = sv.vbus_mv;
++                else if (s.external) inMv = s.adapter_mv;
++                if (svCpActive) {
++                    inMa = sv.ibus_ma + sv.slave_ibus_ma;
++                    inMw = sv.watts * 1000;
++                } else if (s.external) {
++                    inMa = s.adapter_ma;
++                    inMw = s.adapter_watts * 1000;
++                }
++                if (inMw <= 0 && inMv > 0 && inMa > 0) inMw = (int32_t)((int64_t)inMv * inMa / 1000);
++                const int32_t battMw = (int32_t)((int64_t)vmv * s.current_ma / 1000);
++                int32_t loadMw = inMw - battMw;
++                if (loadMw < 0) loadMw = 0;
++                putN("SystemVoltageIn", inMv);
++                putN("SystemCurrentIn", inMa);
++                putN("SystemPowerIn", inMw);
++                putN("BatteryPower", battMw);
++                putN("SystemLoad", loadMw);
++                const OSSymbol *tk = OSSymbol::withCString("PowerTelemetryData");
++                if (tk) setPSProperty(tk, tel);
++                OSSafeReleaseNULL(tk);
++                tel->release();
++            }
+         }
+ 
+         setNum("SoccpUsbType", s.usb_type);
+@@ -1178,6 +1245,11 @@
+         setNum("SoccpPdActive", s.oplus_pd_active);
+         setNum("SoccpIsPdSvooc", s.oplus_pd_svooc);
+         setNum("SoccpOemSets", __atomic_load_n(&gOemSetsTotal, __ATOMIC_ACQUIRE));
++        {
++            const uint32_t lim = __atomic_load_n(&gChargeLimitPct, __ATOMIC_ACQUIRE);
++            setNum("ChargeLimit", lim);
++            setFlag("BaldurHoldCharge", s.hold_charge != 0);
++        }
+         setNum("SoccpPdRc", __atomic_load_n(&gLastPdRc, __ATOMIC_ACQUIRE));
+         setNum("SoccpFccRc", __atomic_load_n(&gLastFccRc, __ATOMIC_ACQUIRE));
+         setNum("SoccpPpsRc", __atomic_load_n(&gLastPpsRc, __ATOMIC_ACQUIRE));
+@@ -1409,6 +1481,7 @@
+         __atomic_store_n(&gLiveUsbType, s.external ? s.usb_type : 0, __ATOMIC_RELEASE);
+         __atomic_store_n(&gLiveVbusMv, s.external ? s.adapter_mv : 0, __ATOMIC_RELEASE);
+         __atomic_store_n(&gLivePdSvooc, (s.external && s.oplus_pd_svooc > 0) ? 1 : 0, __ATOMIC_RELEASE);
++        __atomic_store_n(&gLiveChargeHeld, s.hold_charge ? 1 : 0, __ATOMIC_RELEASE);
+     }
+     if (c->svc && s.charge_known) {
+         c->svc->applySnapshot(s);
+@@ -1552,6 +1625,13 @@
+     bool fallbackPublished = false;
+     for (;;) {
+         const uint64_t now = nowMs();
++        if (__atomic_exchange_n(&gChargeLimitDirty, 0u, __ATOMIC_ACQ_REL) != 0u) {
++            iceland_power_log("[battery] charge-limit change -> immediate bmCheckLimit/refresh\n");
++            bmCheckLimit(&c->bm);
++            bmRefresh(&c->bm, 0);
++            c->lastRefreshMs = now;
++            if (c->svc && (c->livePublished || fallbackPublished)) publishLive(c);
++        }
+         if (c->svc && (c->livePublished || fallbackPublished) && (now - lastHwTelemMs) >= 500ULL) {
+             lastHwTelemMs = now;
+             c->svc->updateHwTelemetry();
+@@ -1683,6 +1763,7 @@
+                           (c->bm.oem_in_flight_prop != 0u) || (c->bm.notif_sub_due != 0u) ||
+                           (c->bm.otg_release_due != 0u) || (c->bm.otg_ap_en_due != 0u) ||
+                           (c->bm.otg_boost_due != 0u) || (c->bm.otg_curr_due != 0u) ||
++                          (__atomic_load_n(&gChargeLimitDirty, __ATOMIC_ACQUIRE) != 0u) ||
+                           (c->bm.chg_en_due != 0u) || (c->bm.fcc_due != 0u) ||
+                           (c->bm.pd_due != 0u) || (c->bm.pps_volt_due != 0u) ||
+                           (c->bm.pps_curr_due != 0u) ||
+@@ -1771,6 +1852,17 @@
+     const int32_t otg     = __atomic_load_n(&gOtgState, __ATOMIC_ACQUIRE);
+     const int32_t soc     = __atomic_load_n(&gLiveSoc, __ATOMIC_ACQUIRE);
+     if (vbusMv <= 4200 || otg != 0 || tempC < 10 || tempC > 45 || vbatMv >= 4520) {
++        return;
++    }
++    const uint32_t limitPct = bmChargeLimitPct();
++    const bool limitHeld = limitPct > 0u && soc >= 0 &&
++        (soc >= (int32_t)limitPct ||
++         (__atomic_load_n(&gLiveChargeHeld, __ATOMIC_ACQUIRE) != 0 && soc > (int32_t)limitPct - 2));
++    if (limitHeld) {
++        int32_t rcStop = -99;
++        (void)iceland_battmgr_oem_set_sync(kOemPropChgEn, 0u, &rcStop);
++        iceland_power_log("[battery] sleep fast-charge suppressed by charge-limit=%u%% (soc=%d%%, chg_en=0 rc=%d)\n",
++                          limitPct, soc, rcStop);
+         return;
+     }
+     int32_t rcEn = -99, rcFcc = -99, rcPd = -99;
+@@ -1784,9 +1876,31 @@
+                       usbType, pdSvooc, vbusMv, vbatMv, soc, rcEn, rcFcc, rcPd);
+ }
+ 
++extern "C" uint32_t iceland_battery_get_charge_limit(void) {
++    return bmChargeLimitPct();
++}
++
++extern "C" void iceland_battery_set_charge_limit(uint32_t pct) {
++    if (pct == 100u) pct = 0u; // 100% behaves as unlimited charging
++    if (!chargeLimitValid(pct)) return;
++    const uint32_t prev = __atomic_exchange_n(&gChargeLimitPct, pct, __ATOMIC_ACQ_REL);
++    if (prev != pct) {
++        __atomic_store_n(&gChargeLimitDirty, 1u, __ATOMIC_RELEASE);
++        iceland_power_log("[battery] charge limit %u%% -> %u%% (55..100 valid, 0 off)\n", prev, pct);
++    }
++}
++
+ extern "C" void iceland_battery_probe(void) {
+     unsigned mode = 0;
+     if (!PE_parse_boot_argn("battery", &mode, sizeof mode) || mode == 0u) return;
++    {
++        uint32_t lim = 0;
++        if (PE_parse_boot_argn("charge-limit", &lim, sizeof lim) && chargeLimitValid(lim)) {
++            gChargeLimitPct = (lim == 100u) ? 0u : lim;
++            __atomic_store_n(&gChargeLimitDirty, 1u, __ATOMIC_RELEASE);
++            if (gChargeLimitPct) iceland_power_log("[battery] boot charge-limit=%u%%\n", gChargeLimitPct);
++        }
++    }
+     void *handle = OSMetaClass::preModLoad(g_kernel_kmod_info.name);
+     if (!handle) {
+         iceland_power_log("[battery] preModLoad failed\n");
+--- a/package/power/IcelandCpuFreqProbe.cpp
++++ b/package/power/IcelandCpuFreqProbe.cpp
+@@ -54,6 +54,7 @@
+ volatile uint32_t gCpuWorkerReady = 0;
+ volatile uint32_t gCpuLiveMHz[2]      = { 0u, 0u };
+ volatile uint32_t gCpuLiveMaxMHz[2]   = { 0u, 0u };
++volatile uint32_t gCpuLiveLimitMHz[2] = { 0u, 0u };
+ volatile uint32_t gCpuLiveUtilPct[2]  = { 0u, 0u };
+ volatile int32_t  gCpuLiveTempDeci[2] = { -1000, -1000 };
+ volatile uint32_t gCpuTempChecks      = 0u;
+@@ -454,6 +455,7 @@
+         __atomic_store_n(&gBootBoostUntilNs, nowNs() + 25000000000ULL, __ATOMIC_RELEASE);
+         for (unsigned d = 0; d < scanDomains; ++d) {
+             __atomic_store_n(&gCpuLiveMaxMHz[d], domMHz(d, domTarget[d]), __ATOMIC_RELEASE);
++            __atomic_store_n(&gCpuLiveLimitMHz[d], domMHz(d, domTarget[d]), __ATOMIC_RELEASE);
+             __atomic_store_n(&gCpuLiveMHz[d], domMHz(d, domCur[d]), __ATOMIC_RELEASE);
+         }
+         iceland_power_log("[cpufreq] SM8850P dual-cluster DVFS active (load_telemetry=%d d0_max=%uMHz d1_max=%uMHz)\n",
+@@ -602,6 +604,7 @@
+                 if (lpmActive && lpmCapLvl[d] < effCap) effCap = lpmCapLvl[d];
+                 if (wakeQuiet && !bootBoost && !gpuHeavy && wakeCapLvl[d] < effCap) effCap = wakeCapLvl[d];
+                 if (bootBoost && bootCapLvl[d] < effCap) effCap = bootCapLvl[d];
++                __atomic_store_n(&gCpuLiveLimitMHz[d], domMHz(d, effCap), __ATOMIC_RELEASE);
+                 uint32_t floor = idleLvl[d];
+                 if (bootBoost) {
+                     floor = effCap;
+@@ -677,6 +680,11 @@
+ 
+ extern "C" uint32_t iceland_cpu_temp_checks(void) {
+     return __atomic_load_n(&gCpuTempChecks, __ATOMIC_ACQUIRE);
++}
++
++extern "C" uint32_t iceland_cpu_limit_mhz(unsigned domain) {
++    if (domain >= 2u) return 0u;
++    return __atomic_load_n(&gCpuLiveLimitMHz[domain], __ATOMIC_ACQUIRE);
+ }
+ 
+ extern "C" void iceland_cpu_telemetry(uint32_t out[8]) {
+--- a/package/power/IcelandPlatformPower.cpp
++++ b/package/power/IcelandPlatformPower.cpp
+@@ -34,6 +34,7 @@
+ void iceland_bootb_probe(void);
+ void iceland_syscfg_probe(void);
+ void iceland_thermal_level_probe(void);
++void iceland_telemetry_probe(void);
+ void iceland_power_probe(void);
+ }
+ 
+@@ -240,4 +241,5 @@
+     iceland_bootb_probe();
+     iceland_syscfg_probe();
+     iceland_thermal_level_probe();
++    iceland_telemetry_probe();
+ }
+--- a/package/power/IcelandSleep.cpp
++++ b/package/power/IcelandSleep.cpp
+@@ -58,6 +58,7 @@
+ void iceland_backlight_clamshell_dark(bool dark) __attribute__((weak_import));
+ void iceland_audio_sleep(void) __attribute__((weak_import));
+ void iceland_touch_sleep(bool asleep) __attribute__((weak_import));
++void iceland_orientation_sleep(bool asleep) __attribute__((weak_import));
+ void iceland_wifi_net_sleep(bool asleep) __attribute__((weak_import));
+ void iceland_supervooc_sleep(bool entering) __attribute__((weak_import));
+ void iceland_cpufreq_sleep(bool entering) __attribute__((weak_import));
+@@ -224,6 +225,7 @@
+         if (iceland_supervooc_sleep) iceland_supervooc_sleep(true);
+         if (iceland_battmgr_prepare_sleep_fastcharge) iceland_battmgr_prepare_sleep_fastcharge();
+         if (iceland_touch_sleep) iceland_touch_sleep(true);
++        if (iceland_orientation_sleep) iceland_orientation_sleep(true);
+         if (iceland_audio_sleep) iceland_audio_sleep();
+         if (iceland_cpufreq_sleep) iceland_cpufreq_sleep(true);
+         break;
+@@ -257,6 +259,7 @@
+         if (iceland_wifi_net_sleep) iceland_wifi_net_sleep(false);
+         if (iceland_backlight_sleep) iceland_backlight_sleep(false);
+         if (iceland_touch_sleep) iceland_touch_sleep(false);
++        if (iceland_orientation_sleep) iceland_orientation_sleep(false);
+         if (iceland_supervooc_sleep) iceland_supervooc_sleep(false);
+         break;
+     }
+--- a/package/power/IcelandSuperVooc.cpp
++++ b/package/power/IcelandSuperVooc.cpp
+@@ -53,6 +53,7 @@
+ int iceland_battmgr_get_live_state(int *out_soc, int *out_vbat_mv, int *out_ibat_ma,
+                                    int *out_temp_c, int *out_usb_type, int *out_vbus_mv) __attribute__((weak_import));
+ int iceland_battmgr_is_pd_svooc(void) __attribute__((weak_import));
++uint32_t iceland_battery_get_charge_limit(void) __attribute__((weak_import));
+ 
+ enum IcelandSuperVoocStage : uint8_t {
+     kSvoocStageIdle       = 0,
+@@ -885,6 +886,10 @@
+     if (soc >= kGuardMaxSoc || tempC < kGuardMinTempC || tempC > kGuardMaxTempC) {
+         return 10u; // 1.0 A taper before exit
+     }
++    if (&iceland_battery_get_charge_limit) {
++        const uint32_t lim = iceland_battery_get_charge_limit();
++        if (lim > 0u && soc >= (int32_t)lim) return 10u; // Phase M5 charge limit reached: taper
++    }
+     uint8_t target = (s->telem.slave_ok && dualCpReady) ? kDualCpMaxCurr100mA : kSingleCpMaxCurr100mA;
+ 
+     // Temperature derating (OPD2513 live.dts: <16C little_cool 33-40, 16..39C normal 61, 39..42C 45, 42..45C warm 30)
+@@ -911,6 +916,10 @@
+     if (__atomic_load_n(&s->sleepFlag, __ATOMIC_ACQUIRE)) { if (outReason) *outReason = "sleep"; return false; }
+     if (&iceland_usb_is_host && iceland_usb_is_host())    { if (outReason) *outReason = "usb-host"; return false; }
+     if (soc >= kGuardMaxSoc)                              { if (outReason) *outReason = "soc>=90"; return false; }
++    if (&iceland_battery_get_charge_limit) {
++        const uint32_t lim = iceland_battery_get_charge_limit();
++        if (lim > 0u && soc >= (int32_t)lim) { if (outReason) *outReason = "charge-limit"; return false; }
++    }
+     if (vbatMv < kGuardMinVbatMv || vbatMv >= kGuardMaxVbatMv) { if (outReason) *outReason = "vbat-range"; return false; }
+     if (tempC < kGuardMinTempC || tempC > kGuardMaxTempC) { if (outReason) *outReason = "temp-range"; return false; }
+     return true;
+--- a/package/power/IcelandThermalLevel.cpp
++++ b/package/power/IcelandThermalLevel.cpp
+@@ -441,6 +441,10 @@
+     thread_terminate(current_thread());
+ }
+ }  // namespace
++
++extern "C" uint32_t iceland_thermal_speed_limit_pct(void) {
++    return __atomic_load_n(&iceland_iopm_pct, __ATOMIC_ACQUIRE);
++}
+ 
+ extern "C" void iceland_thermal_update_iopm(uint32_t warn, uint32_t cpuSpeedPct) {
+     if (cpuSpeedPct < 20u) cpuSpeedPct = 20u;
+--- a/package/power/build_power.py
++++ b/package/power/build_power.py
+@@ -6,6 +6,7 @@
+    - IcelandButtonsProbe.cpp  (SPMI v8 pmk8850 PON + pmh0101 GPIO6 hardware keys)
+    - IcelandWcnPower.cpp      (Shared WCN786x RPMh VRM 6-rail sequencer + pmh0104 bt_en)
+    - IcelandBacklight.cpp     (Dual KTZ8869 QUP3 SE1/SE2 I2C -> AppleARMBacklight)
++   - IcelandTelemetry.cpp     (Phase M5 ErhaiStatus telemetry + boot mailbox)
+ """
+ from pathlib import Path
+ import json
+@@ -45,6 +46,8 @@
+     syscfg_late = power_out / 'IcelandSysCfg.late.o'
+     thermal_o = power_out / 'IcelandThermalLevel.o'
+     thermal_late = power_out / 'IcelandThermalLevel.late.o'
++    tel_o = power_out / 'IcelandTelemetry.o'
++    tel_late = power_out / 'IcelandTelemetry.late.o'
+ 
+     compile_cpp(power_dir / 'IcelandPlatformPower.cpp', plat_o, inc_flags)
+     compile_cpp(power_dir / 'IcelandCpuFreqProbe.cpp', cpufreq_o, inc_flags)
+@@ -60,6 +63,8 @@
+     make_late(objcopy, syscfg_o, syscfg_late, 'IcelandSysCfg.cpp')
+     compile_cpp(power_dir / 'IcelandThermalLevel.cpp', thermal_o, inc_flags)
+     make_late(objcopy, thermal_o, thermal_late, 'IcelandThermalLevel.cpp')
++    compile_cpp(power_dir / 'IcelandTelemetry.cpp', tel_o, inc_flags)
++    make_late(objcopy, tel_o, tel_late, 'IcelandTelemetry.cpp')
+ 
+     # IcelandBootBSwitch.c uses BSD devfs/cdevsw APIs -> compile with XNU's bsd/kern_exec.o.json recipe.
+     bsd_recipe = tree / 'build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/bsd/DEVELOPMENT/kern_exec.o.json'
+@@ -87,6 +92,6 @@
+             '-Wno-missing-designated-field-initializers', *inc_flags]
+     run(cmd, cwd=bsd_rec['directory'])
+ 
+-    objs = [plat_o, cpufreq_o, batt_late, btn_o, wcn_o, bl_late, svooc_o, sleep_o, bootb_o, syscfg_late, thermal_late]
+-    print(f'SUCCESS IcelandPower (PSCI+SCMI-CpuFreq+SOCCP-Battery+SPMI-Buttons+WCN-Pwr+KTZ8869-BL+SC8547D-SVOOC+Sleep+BootBSwitch+SysCfg+ThermalLPM): {len(objs)} objects')
++    objs = [plat_o, cpufreq_o, batt_late, btn_o, wcn_o, bl_late, svooc_o, sleep_o, bootb_o, syscfg_late, thermal_late, tel_late]
++    print(f'SUCCESS IcelandPower (PSCI+SCMI-CpuFreq+SOCCP-Battery+SPMI-Buttons+WCN-Pwr+KTZ8869-BL+SC8547D-SVOOC+Sleep+BootBSwitch+SysCfg+ThermalLPM+Telemetry): {len(objs)} objects')
+     return objs
+--- a/package/touch/IcelandHidProbe.cpp
++++ b/package/touch/IcelandHidProbe.cpp
+@@ -23,6 +23,8 @@
+ extern "C" IOService *native_hid_input_allocate(void);
+ extern "C" IOService *native_hid_touch_allocate(void);
+ extern "C" IOService *native_hid_pen_allocate(void);
++extern "C" void sheng_als_hid_static_init(void) __asm__("__GLOBAL__sub_I_ShengAlsHidService.cpp") __attribute__((weak_import));
++extern "C" IOService *sheng_als_hid_allocate(void) __attribute__((weak_import));
+ extern "C" kern_return_t OSKextLoadKextWithIdentifier(const char *);
+ extern "C" void iceland_power_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+ 
+@@ -234,6 +236,27 @@
+         iceland_power_log("iceland-hid: NativeHidPen(stylus) started=%u\n", pStarted ? 1u : 0u);
+     }
+ 
++    // Phase M5: QSH ambient light sensor IOHIDEventService (als=1 observe/als=2 closed-loop).
++    unsigned alsMode = 0;
++    PE_parse_boot_argn("als", &alsMode, sizeof alsMode);
++    if (resource && alsMode != 0u && &sheng_als_hid_static_init && &sheng_als_hid_allocate) {
++        void *alsHandle = OSMetaClass::preModLoad(g_kernel_kmod_info.name);
++        if (alsHandle) {
++            sheng_als_hid_static_init();
++            if (OSMetaClass::postModLoad(alsHandle) == 0) {
++                IOService *als = sheng_als_hid_allocate();
++                const bool alsAttached = als && als->metaCast("IOHIDEventService") &&
++                                         als->init() && als->attach(parent);
++                if (!alsAttached || !als->start(parent)) {
++                    if (alsAttached) als->detach(parent);
++                    OSSafeReleaseNULL(als);
++                }
++                iceland_power_log("iceland-hid: ShengAlsHidService started=%u\n",
++                                  (alsAttached && als) ? 1u : 0u);
++            }
++        }
++    }
++
+     OSSafeReleaseNULL(resource);
+     native_hid_stage = 2;
+     thread_terminate(current_thread());
+--- a/package/touch/IcelandTouchProbe.cpp
++++ b/package/touch/IcelandTouchProbe.cpp
+@@ -28,10 +28,20 @@
+ volatile uint32_t native_touch_seq = 0;
+ volatile uint32_t native_touch_count = 0;
+ volatile uint32_t native_touch_hid_reports = 0;
++volatile uint32_t native_touch_rotated = 0;
++volatile int32_t  native_touch_rotation_deg = 0;
++static volatile int32_t gTouchRotationDeg = 0;
++static volatile int32_t gPendingRotationDeg = 0;
+ volatile int native_touch_xs[12] = {};
+ volatile int native_touch_ys[12] = {};
+ volatile int native_touch_ids[12] = {};
+ 
++extern "C" void iceland_touch_set_rotation(uint32_t degrees) {
++    if (degrees != 0u && degrees != 90u && degrees != 180u && degrees != 270u) return;
++    __atomic_store_n(&gPendingRotationDeg, (int32_t)degrees, __ATOMIC_RELEASE);
++    iceland_power_log("iceland-touch: rotation request -> %u degrees (pending until all contacts lift)\n", degrees);
++}
++
+ static void (*gTouchSinkFn)(void *) = nullptr;
+ static void *gTouchSinkCtx = nullptr;
+ void native_touch_set_sink(void (*fn)(void *), void *ctx) {
+@@ -155,6 +165,26 @@
+     if (outY) *outY = hy;
+ }
+ 
++// Rotate a landscape-native HID coordinate into the display rotation reported by
++// iceland-rotated (CGDisplayRotation sense: 90 = panel's left edge up). The rotated
++// desktop is H x W at 90/270, so NativeHidInput.cpp scales against those maxima.
++static inline void rotateCoordinates(int32_t &x, int32_t &y, uint32_t width, uint32_t height, int32_t degrees) {
++    if (width == 0u || height == 0u) return;
++    if (x < 0) x = 0;
++    if (y < 0) y = 0;
++    if ((uint32_t)x >= width) x = (int32_t)width - 1;
++    if ((uint32_t)y >= height) y = (int32_t)height - 1;
++    const int32_t w = (int32_t)width, h = (int32_t)height;
++    int32_t nx = x, ny = y;
++    switch (degrees) {
++    case 90:  nx = h - 1 - y; ny = x;          break;
++    case 180: nx = w - 1 - x; ny = h - 1 - y;  break;
++    case 270: nx = y;         ny = w - 1 - x;  break;
++    default: break;
++    }
++    x = nx; y = ny;
++}
++
+ void publishFingers(const struct nvt_finger fingers[NVT_MAX_FINGERS], unsigned count,
+                     unsigned rotMode, unsigned flipMask,
+                     uint32_t *outFirstHx, uint32_t *outFirstHy) {
+@@ -165,14 +195,17 @@
+ 
+     uint32_t firstHx = 0, firstHy = 0;
+     int tmpHx[10] = {}, tmpHy[10] = {}, tmpIds[10] = {};
++    const int32_t dispRot = __atomic_load_n(&gTouchRotationDeg, __ATOMIC_ACQUIRE);
+     for (unsigned i = 0; i < count; ++i) {
+         uint32_t hx = 0, hy = 0;
+         rawToHid(fingers[i].x, fingers[i].y, rotMode, flipMask,
+                  kNativeHidMaxX, kNativeHidMaxY, &hx, &hy);
+-        tmpHx[i]  = (int)hx;
+-        tmpHy[i]  = (int)hy;
++        int32_t rx = (int32_t)hx, ry = (int32_t)hy;
++        rotateCoordinates(rx, ry, kNativeHidMaxX, kNativeHidMaxY, dispRot);
++        tmpHx[i]  = (int)rx;
++        tmpHy[i]  = (int)ry;
+         tmpIds[i] = (int)fingers[i].id;
+-        if (i == 0u) { firstHx = hx; firstHy = hy; }
++        if (i == 0u) { firstHx = (uint32_t)rx; firstHy = (uint32_t)ry; }
+     }
+     if (outFirstHx) *outFirstHx = firstHx;
+     if (outFirstHy) *outFirstHy = firstHy;
+@@ -180,6 +213,7 @@
+     uint32_t seq = __atomic_load_n(&native_touch_seq, __ATOMIC_RELAXED);
+     __atomic_store_n(&native_touch_seq, seq + 1u, __ATOMIC_RELEASE);
+     native_touch_count = count;
++    __atomic_store_n(&native_touch_rotated, (dispRot == 90 || dispRot == 270) ? 1u : 0u, __ATOMIC_RELEASE);
+     for (unsigned i = 0; i < count; ++i) {
+         native_touch_xs[i]  = tmpHx[i];
+         native_touch_ys[i]  = tmpHy[i];
+@@ -291,10 +325,22 @@
+     if (tx < -kPenTiltMax) tx = -kPenTiltMax;
+     if (ty > kPenTiltMax) ty = kPenTiltMax;
+     if (ty < -kPenTiltMax) ty = -kPenTiltMax;
++    const int32_t dispRot = __atomic_load_n(&gTouchRotationDeg, __ATOMIC_ACQUIRE);
++    switch (dispRot) {
++    case 90:  { const int32_t nx = -ty, ny = tx; tx = nx; ty = ny; break; }
++    case 180: tx = -tx; ty = -ty; break;
++    case 270: { const int32_t nx = ty, ny = -tx; tx = nx; ty = ny; break; }
++    default: break;
++    }
+     uint32_t hx = 0, hy = 0;
+     rawToHid(py, px, rotMode, flipMask, kPenHidMax, kPenHidMax, &hx, &hy);
+     if (cfg.flip & 1u) hx = (kPenHidMax - 1u) - hx;
+     if (cfg.flip & 2u) hy = (kPenHidMax - 1u) - hy;
++    {
++        int32_t rx = (int32_t)hx, ry = (int32_t)hy;
++        rotateCoordinates(rx, ry, kPenHidMax, kPenHidMax, dispRot);
++        hx = (uint32_t)rx; hy = (uint32_t)ry;
++    }
+     uint32_t flags = 4u | (pr ? 1u : 0u) | ((b[11] & 1u) ? 2u : 0u) | ((b[11] & 2u) ? 8u : 0u);
+     pen.samples++;
+     if (pr && !pen.tip) pen.tips++;
+@@ -556,6 +602,16 @@
+     uint32_t totalPolls = 0, totalEvents = 0, readErrs = 0, consecErrs = 0, wakeEvents = 8u, noiseLogged = 0u;
+     __atomic_store_n(&gTouchWorkerReady, 1u, __ATOMIC_RELEASE);
+     for (;;) {
++        {
++            const int32_t pending = __atomic_load_n(&gPendingRotationDeg, __ATOMIC_ACQUIRE);
++            const int32_t effective = __atomic_load_n(&gTouchRotationDeg, __ATOMIC_ACQUIRE);
++            if (pending != effective && prevCount == 0u && !pen.inRange &&
++                __atomic_load_n(&gTouchAsleep, __ATOMIC_ACQUIRE) == 0u) {
++                __atomic_store_n(&gTouchRotationDeg, pending, __ATOMIC_RELEASE);
++                __atomic_store_n(&native_touch_rotation_deg, pending, __ATOMIC_RELEASE);
++                iceland_power_log("iceland-touch: rotation applied -> %d degrees (all contacts up)\n", pending);
++            }
++        }
+         if (__atomic_load_n(&gTouchAsleep, __ATOMIC_ACQUIRE) != 0u) {
+             penRelease(pen, false);
+             pen.tipAtUs = 0;
+--- a/patches/xnu-12377/iceland-wifi-dma-normal-nc.patch
++++ b/patches/xnu-12377/iceland-wifi-dma-normal-nc.patch
+@@ -1,21 +1,23 @@
+ diff --git a/osfmk/arm/pmap/pmap.c b/osfmk/arm/pmap/pmap.c
+ --- a/osfmk/arm/pmap/pmap.c
+ +++ b/osfmk/arm/pmap/pmap.c
+-@@ -2031,7 +2031,7 @@ pmap_map_bd_with_options(
++@@ -2031,7 +2031,8 @@ pmap_map_bd_with_options(
+  
+  	switch (options & PMAP_MAP_BD_MASK) {
+  	case PMAP_MAP_BD_WCOMB:
+ -		if (is_dram_addr(start)) {
+-+		if (is_dram_addr(start) || (start >= 0xb0000000ULL && start < 0xb8000000ULL)) {
+++		if (is_dram_addr(start) || (start >= 0xb0000000ULL && start < 0xb8000000ULL) ||
+++		    (start >= 0xac000000ULL && start < 0xac100000ULL)) {
+  			mem_attr = ARM_PTE_ATTRINDX(CACHE_ATTRINDX_WRITECOMB);
+  		} else {
+  #if HAS_FEAT_XS
+-@@ -6165,7 +6165,7 @@ wimg_to_pte(unsigned int wimg, pmap_paddr_t pa)
++@@ -6165,7 +6165,8 @@ wimg_to_pte(unsigned int wimg, pmap_paddr_t pa)
+  		pte |= ARM_PTE_NX | ARM_PTE_PNX;
+  		break;
+  	case VM_WIMG_WCOMB:
+ -		if (is_dram_addr(pa)) {
+-+		if (is_dram_addr(pa) || (pa >= 0xb0000000ULL && pa < 0xb8000000ULL)) {
+++		if (is_dram_addr(pa) || (pa >= 0xb0000000ULL && pa < 0xb8000000ULL) ||
+++		    (pa >= 0xac000000ULL && pa < 0xac100000ULL)) {
+  			pte = ARM_PTE_ATTRINDX(CACHE_ATTRINDX_WRITECOMB);
+  		} else {
+  #if HAS_FEAT_XS
+--- /dev/null
++++ b/package/power/IcelandTelemetry.cpp
+@@ -0,0 +1,290 @@
++// SPDX-License-Identifier: BSD-2-Clause-Patent
++// Phase M5: ErhaiStatus telemetry service + boot mailbox for OnePlus Pad 3 Pro.
++//   IcelandTelemetry publishes CPU/GPU frequency & thermal readings, charge limit,
++//   orientation edge/seq and touch rotation. Privileged clients (root or console
++//   user) can write charge-limit-request and touch-rotation via IORegistryEntrySetCFProperties.
++//   IcelandBootMailbox exposes have-android/have-linux and request-next/pending-next;
++//   PSCI SYSTEM_RESET lands Android Slot B by default on this board.
++#include <IOKit/IOService.h>
++#include <IOKit/IOLib.h>
++#include <IOKit/IOLocks.h>
++#include <IOKit/IOWorkLoop.h>
++#include <IOKit/IOTimerEventSource.h>
++#include <IOKit/IOPlatformExpert.h>
++#include <IOKit/IOUserClient.h>
++#include <IOKit/IOMessage.h>
++#include <libkern/c++/OSBoolean.h>
++#include <libkern/c++/OSDictionary.h>
++#include <libkern/c++/OSNumber.h>
++#include <libkern/c++/OSString.h>
++#include <kern/thread_call.h>
++#include <mach/kmod.h>
++#include <pexpert/pexpert.h>
++#include <string.h>
++
++extern kmod_info_t g_kernel_kmod_info;
++extern "C" void iceland_power_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
++
++extern "C" {
++void iceland_telemetry_static_init(void) __asm__("__GLOBAL__sub_I_IcelandTelemetry.cpp");
++void iceland_telemetry_probe(void);
++void iceland_cpu_telemetry(uint32_t out[8]) __attribute__((weak_import));
++uint32_t iceland_cpu_limit_mhz(unsigned domain) __attribute__((weak_import));
++int32_t iceland_soc_max_temp_deci(void) __attribute__((weak_import));
++void iceland_gpu_telemetry(uint32_t out[6]) __attribute__((weak_import));
++uint32_t iceland_gpu_limit_mhz(void) __attribute__((weak_import));
++uint32_t iceland_thermal_speed_limit_pct(void) __attribute__((weak_import));
++int32_t iceland_battery_temp_deci(void) __attribute__((weak_import));
++uint32_t iceland_battery_get_charge_limit(void) __attribute__((weak_import));
++void iceland_battery_set_charge_limit(uint32_t pct) __attribute__((weak_import));
++void iceland_touch_set_rotation(uint32_t degrees) __attribute__((weak_import));
++extern volatile int32_t iceland_orientation_edge;
++extern volatile uint32_t iceland_orientation_seq;
++}
++
++namespace {
++enum Caller { kCallerNone, kCallerConsole, kCallerRoot };
++Caller callerPrivilege() {
++    task_t task = current_task();
++    if (IOUserClient::clientHasPrivilege(task, kIOClientPrivilegeAdministrator) == kIOReturnSuccess) return kCallerRoot;
++    if (IOUserClient::clientHasPrivilege(task, "console") == kIOReturnSuccess) return kCallerConsole;
++    return kCallerNone;
++}
++const char *edgeName(int32_t edge) {
++    switch (edge) {
++    case 0: return "top";
++    case 1: return "left";
++    case 2: return "bottom";
++    case 3: return "right";
++    default: return "none";
++    }
++}
++}
++
++class IcelandTelemetry : public IOService {
++    OSDeclareDefaultStructors(IcelandTelemetry)
++    IOWorkLoop *loop = nullptr;
++    IOTimerEventSource *timer = nullptr;
++    IOLock *lock = nullptr;
++    uint64_t last[28] = {};
++    bool haveLast = false;
++    int32_t lastEdge = -2;
++
++    static void tick(OSObject *owner, IOTimerEventSource *sender) {
++        IcelandTelemetry *self = OSDynamicCast(IcelandTelemetry, owner);
++        if (!self || !self->lock) return;
++        IOLockLock(self->lock);
++        self->updateLocked(false);
++        IOLockUnlock(self->lock);
++        if (sender) sender->setTimeoutMS(500);
++    }
++    void setU32(unsigned slot, const char *key, uint32_t value, bool force) {
++        if (slot >= 28u) return;
++        if (!force && haveLast && (uint32_t)last[slot] == value) return;
++        last[slot] = value;
++        if (OSNumber *n = OSNumber::withNumber((unsigned long long)value, 32)) {
++            setProperty(key, n);
++            n->release();
++        }
++    }
++    static uint32_t asU32(int32_t v) { return (uint32_t)v; }
++
++    void updateLocked(bool force) {
++        uint32_t cpu[8] = {};
++        uint32_t gpu[6] = {};
++        if (&iceland_cpu_telemetry) iceland_cpu_telemetry(cpu);
++        if (&iceland_gpu_telemetry) iceland_gpu_telemetry(gpu);
++        const uint32_t cpuLim0 = &iceland_cpu_limit_mhz ? iceland_cpu_limit_mhz(0u) : cpu[1];
++        const uint32_t cpuLim1 = &iceland_cpu_limit_mhz ? iceland_cpu_limit_mhz(1u) : cpu[5];
++        const uint32_t gpuLim = &iceland_gpu_limit_mhz ? iceland_gpu_limit_mhz() : gpu[1];
++        const uint32_t speedPct = &iceland_thermal_speed_limit_pct ? iceland_thermal_speed_limit_pct() : 100u;
++        int32_t cpuT = (int32_t)cpu[3];
++        if ((int32_t)cpu[7] > cpuT) cpuT = (int32_t)cpu[7];
++        if (cpuT <= -1000 && &iceland_soc_max_temp_deci) cpuT = iceland_soc_max_temp_deci();
++        const int32_t gpuT = (int32_t)gpu[3];
++        const int32_t battDeci = &iceland_battery_temp_deci ? iceland_battery_temp_deci() : 0;
++        const uint32_t battMc = battDeci > -1000 ? (uint32_t)(battDeci * 100) : 0u;
++        const uint32_t limitPct = &iceland_battery_get_charge_limit ? iceland_battery_get_charge_limit() : 0u;
++
++        setU32(0,  "cpu0-current-mhz", cpu[0], force);
++        setU32(1,  "cpu0-max-mhz",     cpu[1], force);
++        setU32(2,  "cpu0-limit-mhz",   cpuLim0, force);
++        setU32(3,  "cpu1-current-mhz", cpu[4], force);
++        setU32(4,  "cpu1-max-mhz",     cpu[5], force);
++        setU32(5,  "cpu1-limit-mhz",   cpuLim1, force);
++        setU32(6,  "cpu-temp-deci-c",  asU32(cpuT), force);
++        setU32(7,  "cpu-speed-limit-pct", speedPct, force);
++        setU32(8,  "gpu-current-mhz",  gpu[0], force);
++        setU32(9,  "gpu-max-mhz",      gpu[1], force);
++        setU32(10, "gpu-limit-mhz",    gpuLim, force);
++        setU32(11, "gpu-temp-deci-c",  asU32(gpuT), force);
++        setU32(12, "skin-temp-mc",     battMc, force);
++        setU32(13, "charge-limit-percent", limitPct, force);
++
++        const int32_t edge = __atomic_load_n(&iceland_orientation_edge, __ATOMIC_ACQUIRE);
++        const uint32_t seq = __atomic_load_n(&iceland_orientation_seq, __ATOMIC_ACQUIRE);
++        setU32(14, "orientation-seq", seq, force);
++        if (force || edge != lastEdge) {
++            lastEdge = edge;
++            if (OSString *s = OSString::withCString(edgeName(edge))) {
++                setProperty("orientation-edge", s);
++                s->release();
++            }
++        }
++        haveLast = true;
++    }
++
++public:
++    bool start(IOService *provider) override {
++        if (!IOService::start(provider)) return false;
++        lock = IOLockAlloc();
++        loop = IOWorkLoop::workLoop();
++        timer = IOTimerEventSource::timerEventSource(this, &IcelandTelemetry::tick);
++        if (!lock || !loop || !timer || loop->addEventSource(timer) != kIOReturnSuccess) return false;
++        if (OSNumber *z = OSNumber::withNumber(0ULL, 32)) {
++            setProperty("touch-rotation", z);
++            z->release();
++        }
++        IOLockLock(lock);
++        updateLocked(true);
++        IOLockUnlock(lock);
++        timer->setTimeoutMS(500);
++        return true;
++    }
++    void stop(IOService *provider) override {
++        if (timer) { timer->cancelTimeout(); if (loop) loop->removeEventSource(timer); OSSafeReleaseNULL(timer); }
++        OSSafeReleaseNULL(loop);
++        if (lock) { IOLockFree(lock); lock = nullptr; }
++        IOService::stop(provider);
++    }
++    void free() override {
++        if (timer) OSSafeReleaseNULL(timer);
++        OSSafeReleaseNULL(loop);
++        if (lock) { IOLockFree(lock); lock = nullptr; }
++        IOService::free();
++    }
++    IOReturn setProperties(OSObject *properties) override {
++        OSDictionary *dict = OSDynamicCast(OSDictionary, properties);
++        if (!dict || !lock) return kIOReturnBadArgument;
++        bool handled = false;
++        if (OSNumber *req = OSDynamicCast(OSNumber, dict->getObject("charge-limit-request"))) {
++            if (callerPrivilege() == kCallerNone) return kIOReturnNotPrivileged;
++            const uint32_t v = req->unsigned32BitValue();
++            if (!(v == 0u || (v >= 55u && v <= 100u))) return kIOReturnBadArgument;
++            if (!&iceland_battery_set_charge_limit) return kIOReturnNotReady;
++            iceland_battery_set_charge_limit(v);
++            IOLockLock(lock);
++            const uint32_t now = &iceland_battery_get_charge_limit ? iceland_battery_get_charge_limit() : 0u;
++            setU32(13, "charge-limit-percent", now, true);
++            IOLockUnlock(lock);
++            messageClients(kIOMessageServicePropertyChange, const_cast<char *>("charge-limit-percent"));
++            handled = true;
++        }
++        if (OSNumber *rot = OSDynamicCast(OSNumber, dict->getObject("touch-rotation"))) {
++            if (callerPrivilege() == kCallerNone) return kIOReturnNotPrivileged;
++            const uint32_t deg = rot->unsigned32BitValue();
++            if (!(deg == 0u || deg == 90u || deg == 180u || deg == 270u)) return kIOReturnBadArgument;
++            if (&iceland_touch_set_rotation) iceland_touch_set_rotation(deg);
++            if (OSNumber *n = OSNumber::withNumber((unsigned long long)deg, 32)) {
++                setProperty("touch-rotation", n);
++                n->release();
++            }
++            messageClients(kIOMessageServicePropertyChange, const_cast<char *>("touch-rotation"));
++            handled = true;
++        }
++        return handled ? kIOReturnSuccess : kIOReturnUnsupported;
++    }
++};
++OSDefineMetaClassAndStructors(IcelandTelemetry, IOService)
++
++class IcelandBootMailbox : public IOService {
++    OSDeclareDefaultStructors(IcelandBootMailbox)
++    IOLock *lock = nullptr;
++public:
++    bool start(IOService *provider) override {
++        if (!IOService::start(provider)) return false;
++        lock = IOLockAlloc();
++        if (!lock) return false;
++        setProperty("have-android", kOSBooleanTrue);
++        setProperty("have-linux", kOSBooleanFalse);
++        return true;
++    }
++    void stop(IOService *provider) override {
++        if (lock) { IOLockFree(lock); lock = nullptr; }
++        IOService::stop(provider);
++    }
++    void free() override {
++        if (lock) { IOLockFree(lock); lock = nullptr; }
++        IOService::free();
++    }
++    void systemWillShutdown(IOOptionBits specifier) override {
++        if (specifier == kIOMessageSystemWillPowerOff || specifier == kIOMessageSystemWillRestart) {
++            OSObject *pending = copyProperty("pending-next");
++            OSString *s = OSDynamicCast(OSString, pending);
++            iceland_power_log("[bootmailbox] %s pending=%s (PSCI reset returns Android Slot B)\n",
++                              specifier == kIOMessageSystemWillPowerOff ? "poweroff" : "restart",
++                              s ? s->getCStringNoCopy() : "none");
++            OSSafeReleaseNULL(pending);
++        }
++        IOService::systemWillShutdown(specifier);
++    }
++    IOReturn setProperties(OSObject *properties) override {
++        OSDictionary *dict = OSDynamicCast(OSDictionary, properties);
++        if (!dict || !lock) return kIOReturnBadArgument;
++        OSString *req = OSDynamicCast(OSString, dict->getObject("request-next"));
++        if (!req) return kIOReturnUnsupported;
++        if (callerPrivilege() == kCallerNone) return kIOReturnNotPrivileged;
++        const char *name = req->getCStringNoCopy();
++        if (!name) return kIOReturnBadArgument;
++        IOLockLock(lock);
++        if (strcasecmp(name, "none") == 0) {
++            removeProperty("pending-next");
++        } else if (strcasecmp(name, "android") == 0) {
++            setProperty("pending-next", "android");
++        } else {
++            IOLockUnlock(lock);
++            return kIOReturnNotFound;
++        }
++        IOLockUnlock(lock);
++        messageClients(kIOMessageServicePropertyChange, const_cast<char *>("pending-next"));
++        return kIOReturnSuccess;
++    }
++};
++OSDefineMetaClassAndStructors(IcelandBootMailbox, IOService)
++
++extern "C" void iceland_telemetry_probe(void) {
++    unsigned enabled = 1u;
++    (void)PE_parse_boot_argn("icetelemetry", &enabled, sizeof enabled);
++    if (enabled == 0u) return;
++    IOService *platform = IOService::getPlatform();
++    if (!platform) return;
++    if (const OSSymbol *sym = OSSymbol::withCString("IcelandTelemetry")) {
++        const bool exists = OSMetaClass::getMetaClassWithName(sym) != nullptr;
++        sym->release();
++        if (exists) return;
++    }
++    void *handle = OSMetaClass::preModLoad(g_kernel_kmod_info.name);
++    if (!handle) { iceland_power_log("[telemetry] preModLoad failed\n"); return; }
++    iceland_telemetry_static_init();
++    if (OSMetaClass::postModLoad(handle) != 0) { iceland_power_log("[telemetry] postModLoad failed\n"); return; }
++
++    IcelandTelemetry *tel = OSTypeAlloc(IcelandTelemetry);
++    bool telOk = tel && tel->init() && tel->attach(platform) && tel->start(platform);
++    if (telOk) {
++        tel->registerService();
++    } else if (tel) {
++        if (tel->getProvider()) tel->detach(platform);
++        tel->release();
++    }
++    IcelandBootMailbox *mail = OSTypeAlloc(IcelandBootMailbox);
++    bool mailOk = mail && mail->init() && mail->attach(platform) && mail->start(platform);
++    if (mailOk) {
++        mail->registerService();
++        mail->release();
++    } else if (mail) {
++        if (mail->getProvider()) mail->detach(platform);
++        mail->release();
++    }
++    iceland_power_log("[telemetry] IcelandTelemetry=%u IcelandBootMailbox=%u\n",
++                      telOk ? 1u : 0u, mailOk ? 1u : 0u);
++}
+--- /dev/null
++++ b/package/sensors/IcelandOrientation.c
+@@ -0,0 +1,376 @@
++// SPDX-License-Identifier: BSD-2-Clause-Patent
++// OnePlus Pad 3 Pro (OPD2513 / SM8850P) QSH accelerometer -> device orientation.
++// Attached from ShengQrtr.c; uses the same QMI SNS_CLIENT_SVC (400) transport as
++// ShengAls.c on its own QRTR port (0x4002), requests "accel" at 25 Hz, and runs an
++// integer-only copy of the UIDeviceOrientation state machine (SensorsOrient.h,
++// BSD-2-Clause-Patent, UniXNU contributors, with the panel-axis map configurable).
++#include <stddef.h>
++#include <stdint.h>
++#include <string.h>
++#include "IcelandOrientation.h"
++#include "QcomQrtr.h"
++#include "QcomQshAls.h"
++
++#define ORIENT_CLIENT_PORT 0x4002u
++#define ORIENT_DATA_TYPE   "accel"
++#define ORIENT_HZ_25_BITS  0x41c80000u  /* 25.0f */
++#define ORIENT_HOLD_MS     250u
++
++extern int PE_parse_boot_argn(const char *arg_string, void *arg_ptr, int max_arg) __attribute__((weak_import));
++extern uint64_t sheng_als_now_ms(void) __attribute__((weak_import));
++extern void iceland_power_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
++extern int sheng_qrtr_register_port(uint32_t service, uint32_t instance, uint32_t port,
++                                    QcomQrtrReceive receive, void *context) __attribute__((weak_import));
++extern int sheng_qrtr_send_data(uint32_t from_port, uint32_t node, uint32_t port,
++                                const uint8_t *data, uint32_t length) __attribute__((weak_import));
++extern void sheng_qrtr_set_service_hook(QcomQrtrServiceEvent hook, void *context) __attribute__((weak_import));
++
++volatile int32_t iceland_orientation_edge = ICELAND_ORIENT_EDGE_NONE;
++volatile uint32_t iceland_orientation_seq = 0u;
++volatile int32_t iceland_orientation_stats[16];
++
++typedef struct {
++    uint8_t src[3];
++    uint8_t neg[3];
++} OrientAxes;
++
++typedef struct {
++    int state;
++    int candidate;
++    uint64_t since_ms;
++} SnoState;
++
++typedef struct {
++    uint32_t mode;
++    uint32_t remote_node;
++    uint32_t remote_port;
++    uint16_t txn;
++    uint8_t svc_up;
++    uint8_t suid_sent;
++    uint8_t has_suid;
++    uint8_t configured;
++    QshSuid suid;
++    SnoState sno;
++    OrientAxes axes;
++    int32_t edge;
++    uint8_t logged;
++    uint8_t asleep;
++} OrientState;
++
++static OrientState gOri;
++
++const char *iceland_orientation_edge_name(int32_t edge)
++{
++    switch (edge) {
++    case ICELAND_ORIENT_EDGE_TOP: return "top";
++    case ICELAND_ORIENT_EDGE_LEFT: return "left";
++    case ICELAND_ORIENT_EDGE_BOTTOM: return "bottom";
++    case ICELAND_ORIENT_EDGE_RIGHT: return "right";
++    default: return "none";
++    }
++}
++
++static uint64_t orient_now_ms(void)
++{
++    return &sheng_als_now_ms ? sheng_als_now_ms() : 0u;
++}
++
++static void orient_axes_default(OrientAxes *a)
++{
++    /* Same panel mount as the reference OnePlus Pad 2 Pro (erhai board): a+y+x+z. */
++    static const uint8_t src[3] = {1u, 0u, 2u};
++    static const uint8_t neg[3] = {0u, 0u, 0u};
++    for (unsigned i = 0; i < 3u; ++i) { a->src[i] = src[i]; a->neg[i] = neg[i]; }
++}
++
++static int orient_axes_parse(OrientAxes *a, const char *text)
++{
++    if (!a || !text || text[0] != 'a' || strlen(text) != 7u) return -1;
++    OrientAxes t = {};
++    unsigned seen = 0;
++    for (unsigned i = 0; i < 3u; ++i) {
++        const char sgn = text[1u + i * 2u];
++        const char axis = text[2u + i * 2u];
++        if (sgn != '+' && sgn != '-') return -1;
++        uint8_t src = 3u;
++        if (axis == 'x') src = 0u;
++        else if (axis == 'y') src = 1u;
++        else if (axis == 'z') src = 2u;
++        else return -1;
++        if (seen & (1u << src)) return -1;
++        seen |= 1u << src;
++        t.src[i] = src;
++        t.neg[i] = sgn == '-' ? 1u : 0u;
++    }
++    *a = t;
++    return 0;
++}
++
++/* ---- UIDeviceOrientation state machine (SensorsOrient.c algorithm) ---- */
++enum { SNO_UNKNOWN = 0, SNO_PORTRAIT = 1, SNO_UPSIDE_DOWN = 2, SNO_LANDSCAPE_LEFT = 3,
++       SNO_LANDSCAPE_RIGHT = 4, SNO_FACE_UP = 5, SNO_FACE_DOWN = 6 };
++
++static void sno_init(SnoState *s)
++{
++    s->state = SNO_UNKNOWN;
++    s->candidate = SNO_UNKNOWN;
++    s->since_ms = 0u;
++}
++
++static int64_t sno_abs(int64_t v) { return v < 0 ? -v : v; }
++
++static int sno_classify(const SnoState *s, int64_t x, int64_t y, int64_t z)
++{
++    const int64_t G = 1LL << 16;
++    const int64_t TOP = 8 * G;
++    const int64_t ax = sno_abs(x), ay = sno_abs(y), az = sno_abs(z);
++    if (ax > TOP || ay > TOP || az > TOP) return s->state;
++    const int64_t length = x * x + y * y + z * z;
++    if (length * 100 < 36 * (G * G) || length * 100 > 196 * (G * G)) return s->state;
++    if (az * az * 100 >= 72 * length) return z < 0 ? SNO_FACE_UP : SNO_FACE_DOWN;
++    if ((ax * ax + ay * ay) * 100 < 16 * length) return s->state;
++    const int portrait = y < 0 ? SNO_PORTRAIT : SNO_UPSIDE_DOWN;
++    const int landscape = x < 0 ? SNO_LANDSCAPE_LEFT : SNO_LANDSCAPE_RIGHT;
++    const int leading = ay >= ax ? portrait : landscape;
++    if (leading == s->state || (ay >= ax ? ay * 10 >= ax * 13 : ax * 10 >= ay * 13)) return leading;
++    return s->state;
++}
++
++static int sno_update(SnoState *s, int32_t x, int32_t y, int32_t z, uint64_t now_ms)
++{
++    const int shown = sno_classify(s, x, y, z);
++    if (shown == s->state) {
++        s->candidate = shown;
++        return -1;
++    }
++    if (shown != s->candidate) {
++        s->candidate = shown;
++        s->since_ms = now_ms;
++        return -1;
++    }
++    if (now_ms - s->since_ms < ORIENT_HOLD_MS) return -1;
++    s->state = shown;
++    return shown;
++}
++
++static int32_t edge_of_state(int state)
++{
++    switch (state) {
++    case SNO_PORTRAIT: return ICELAND_ORIENT_EDGE_TOP;
++    case SNO_LANDSCAPE_LEFT: return ICELAND_ORIENT_EDGE_LEFT;
++    case SNO_UPSIDE_DOWN: return ICELAND_ORIENT_EDGE_BOTTOM;
++    case SNO_LANDSCAPE_RIGHT: return ICELAND_ORIENT_EDGE_RIGHT;
++    default: return ICELAND_ORIENT_EDGE_NONE;
++    }
++}
++
++/* raw IEEE-754 m/s^2 -> iOS 16.16 g with all signs negated (face-up z = -1g). */
++static int32_t accel_ios_fixed(uint32_t bits)
++{
++    const uint32_t sign = bits >> 31;
++    const uint32_t exp = (bits >> 23) & 0xffu;
++    const uint32_t frac = bits & 0x7fffffu;
++    if (exp == 0xffu || exp == 0u) return 0;
++    const int e = (int)exp - 127;
++    const uint64_t sig = 0x800000ULL | frac;
++    const uint64_t num = sig * 100000ULL; /* value * 1e5 */
++    const int shift = e - 23;
++    int64_t scaled = 0;
++    if (shift >= 0) {
++        if (shift > 24) return sign ? -0x7fffffff : 0x7fffffff;
++        scaled = (int64_t)(num << (unsigned)shift);
++    } else {
++        const unsigned rs = (unsigned)(-shift);
++        if (rs > 63u) scaled = 0;
++        else scaled = (int64_t)((num + (1ULL << (rs - 1u))) >> rs);
++    }
++    if (sign) scaled = -scaled;
++    if (scaled > 0x7fffffffLL) scaled = 0x7fffffffLL;
++    if (scaled < -0x7fffffffLL) scaled = -0x7fffffffLL;
++    /* scaled = raw * 1e5; g = raw / 9.80665 = raw*1e5 / 980665 */
++    int64_t g16;
++    if (scaled >= 0) g16 = (scaled * 65536LL + 490332LL) / 980665LL;
++    else g16 = -((-scaled * 65536LL + 490332LL) / 980665LL);
++    if (g16 > 0x7fffffffLL) g16 = 0x7fffffffLL;
++    if (g16 < -0x7fffffffLL) g16 = -0x7fffffffLL;
++    return (int32_t)(-g16);
++}
++
++static int orient_send_pb(const uint8_t *pb, size_t pb_len)
++{
++    uint8_t qmi[384];
++    if (!gOri.svc_up || !pb || !pb_len || pb_len > 360u) return -1;
++    const size_t qlen = qsh_qmi_encode_sns_req(qmi, sizeof qmi, ++gOri.txn, pb, (uint16_t)pb_len);
++    if (!qlen) { iceland_orientation_stats[15]++; return -1; }
++    if (sheng_qrtr_send_data(ORIENT_CLIENT_PORT, gOri.remote_node, gOri.remote_port,
++                             qmi, (uint32_t)qlen) != 0) {
++        iceland_orientation_stats[15]++;
++        return -1;
++    }
++    iceland_orientation_stats[5]++;
++    return 0;
++}
++
++static void orient_send_suid_lookup(void)
++{
++    uint8_t pb[160];
++    const size_t n = qsh_pb_encode_suid_lookup(pb, sizeof pb, ORIENT_DATA_TYPE);
++    if (!n || orient_send_pb(pb, n) != 0) {
++        iceland_orientation_stats[1] = -3;
++        return;
++    }
++    gOri.suid_sent = 1;
++    iceland_orientation_stats[1] = 2;
++}
++
++static void orient_send_config(void)
++{
++    uint8_t pb[128];
++    if (!gOri.svc_up || !gOri.has_suid || gOri.configured) return;
++    const size_t n = qsh_pb_encode_sensor_cfg_ex(pb, sizeof pb, gOri.suid, ORIENT_HZ_25_BITS,
++                                                 QSH_CLIENT_PROC_SSC, QSH_DELIVERY_NO_WAKEUP);
++    if (!n || orient_send_pb(pb, n) != 0) {
++        iceland_orientation_stats[1] = -4;
++        return;
++    }
++    gOri.configured = 1;
++    iceland_orientation_stats[1] = 4;
++    iceland_power_log("iceland-orient: accel configured 25Hz suid=%08x:%08x\n",
++          (unsigned)(gOri.suid.low & 0xffffffffu), (unsigned)(gOri.suid.high & 0xffffffffu));
++}
++
++static void orient_process_sensor(const QshEventParsed *ev)
++{
++    if (__atomic_load_n(&gOri.asleep, __ATOMIC_ACQUIRE)) return;
++    if (!gOri.has_suid || !ev->has_sensor_data || ev->data_count < 3u) return;
++    if (!qsh_suid_eq(ev->src_suid, gOri.suid)) { iceland_orientation_stats[10]++; return; }
++    int32_t in[3];
++    for (unsigned i = 0; i < 3u; ++i) in[i] = accel_ios_fixed(ev->data_bits[i]);
++    int32_t out[3];
++    for (unsigned i = 0; i < 3u; ++i) {
++        const int32_t v = in[gOri.axes.src[i]];
++        out[i] = gOri.axes.neg[i] ? -v : v;
++    }
++    iceland_orientation_stats[6]++;
++    iceland_orientation_stats[7] = out[0];
++    iceland_orientation_stats[8] = out[1];
++    iceland_orientation_stats[9] = out[2];
++    const int state = sno_update(&gOri.sno, out[0], out[1], out[2], orient_now_ms());
++    if (state < 0) return;
++    iceland_orientation_stats[12] = state;
++    const int32_t edge = edge_of_state(state);
++    if (edge < 0 || edge == gOri.edge) return;
++    gOri.edge = edge;
++    __atomic_store_n(&iceland_orientation_edge, edge, __ATOMIC_RELEASE);
++    const uint32_t seq = __atomic_add_fetch(&iceland_orientation_seq, 1u, __ATOMIC_ACQ_REL);
++    iceland_orientation_stats[11] = (int32_t)edge;
++    iceland_orientation_stats[13] = (int32_t)seq;
++    iceland_power_log("iceland-orient: state=%d edge=%s seq=%u\n", state, iceland_orientation_edge_name(edge), seq);
++}
++
++static void orient_receive(void *ctx, QcomQrtr *q, uint32_t port, uint32_t node, uint32_t from_port,
++                           const uint8_t *data, uint32_t length)
++{
++    (void)ctx; (void)q; (void)port; (void)node; (void)from_port;
++    if (!gOri.mode || !data || !length) return;
++    if (data[0] == QSH_QMI_TYPE_RESP) {
++        uint32_t err = 0;
++        iceland_orientation_stats[3]++;
++        if (qsh_qmi_extract_resp_err(data, length, &err) == 0) iceland_orientation_stats[2] = (int32_t)err;
++        return;
++    }
++    if (data[0] != QSH_QMI_TYPE_IND) return;
++    const uint8_t *pb = NULL;
++    size_t pb_len = 0;
++    uint64_t client_id = 0;
++    if (qsh_qmi_extract_ind_pb(data, length, &client_id, &pb, &pb_len) != 0) {
++        iceland_orientation_stats[4]++;
++        return;
++    }
++    QshEventParsed ev;
++    if (qsh_pb_parse_client_event(pb, pb_len, &ev) != 0) { iceland_orientation_stats[4]++; return; }
++    iceland_orientation_stats[3]++;
++    if (ev.has_suid_resp) {
++        if (strcmp(ev.suid_data_type, ORIENT_DATA_TYPE) != 0) return;
++        if (ev.found_suid.low == 0u && ev.found_suid.high == 0u) return;
++        gOri.suid = ev.found_suid;
++        gOri.has_suid = 1;
++        iceland_orientation_stats[1] = 3;
++        orient_send_config();
++        return;
++    }
++    if (ev.has_sensor_data) orient_process_sensor(&ev);
++}
++
++static void orient_service_event(void *ctx, QcomQrtr *q, uint32_t service, uint32_t instance,
++                                 uint32_t node, uint32_t port, int added)
++{
++    (void)ctx; (void)q; (void)instance;
++    if (!gOri.mode || service != QSH_SNS_CLIENT_SVC_ID) return;
++    if (!added) {
++        if (gOri.remote_node == node && gOri.remote_port == port) {
++            gOri.svc_up = 0; gOri.suid_sent = 0; gOri.has_suid = 0; gOri.configured = 0;
++            iceland_orientation_stats[1] = 1;
++        }
++        return;
++    }
++    if (gOri.svc_up && gOri.remote_node == node && gOri.remote_port == port) return;
++    gOri.remote_node = node;
++    gOri.remote_port = port;
++    gOri.svc_up = 1;
++    gOri.suid_sent = 0;
++    gOri.has_suid = 0;
++    gOri.configured = 0;
++    iceland_orientation_stats[0] = (int32_t)node;
++    iceland_orientation_stats[1] = 2;
++    iceland_power_log("iceland-orient: sensor service 400 node=%u port=%u\n", node, port);
++    orient_send_suid_lookup();
++}
++
++void iceland_orientation_sleep(bool asleep)
++{
++    if (!gOri.mode) return;
++    if (asleep) {
++        __atomic_store_n(&gOri.asleep, 1u, __ATOMIC_RELEASE);
++        return;
++    }
++    sno_init(&gOri.sno);
++    __atomic_store_n(&gOri.asleep, 0u, __ATOMIC_RELEASE);
++    iceland_orientation_stats[14]++;
++}
++
++void iceland_orientation_attach(void)
++{
++    if (gOri.mode) return;
++    uint32_t als = 0, on = 1;
++    if (&PE_parse_boot_argn) {
++        (void)PE_parse_boot_argn("als", &als, (int)sizeof als);
++        (void)PE_parse_boot_argn("iceorient", &on, (int)sizeof on);
++    }
++    if (als == 0u || on == 0u) return;
++    memset(&gOri, 0, sizeof gOri);
++    gOri.mode = 1u;
++    gOri.edge = -1;
++    orient_axes_default(&gOri.axes);
++    {
++        char axes[32] = {};
++        if (&PE_parse_boot_argn && PE_parse_boot_argn("iceland-orient-axes", axes, (int)sizeof axes)) {
++            OrientAxes parsed;
++            if (orient_axes_parse(&parsed, axes) == 0) gOri.axes = parsed;
++            else iceland_power_log("iceland-orient: bad axes '%s', using default a+y+x+z\n", axes);
++        }
++    }
++    sno_init(&gOri.sno);
++    iceland_orientation_edge = ICELAND_ORIENT_EDGE_NONE;
++    iceland_orientation_seq = 0u;
++    for (unsigned i = 0; i < 16u; ++i) iceland_orientation_stats[i] = 0;
++    iceland_orientation_stats[1] = 0;
++    if (!&sheng_qrtr_register_port || !&sheng_qrtr_set_service_hook) return;
++    if (sheng_qrtr_register_port(0u, 0u, ORIENT_CLIENT_PORT, orient_receive, NULL) != 0) {
++        gOri.mode = 0u;
++        iceland_orientation_stats[1] = -1;
++        return;
++    }
++    sheng_qrtr_set_service_hook(orient_service_event, NULL);
++    iceland_orientation_stats[1] = 1;
++}
+--- /dev/null
++++ b/package/sensors/IcelandOrientation.h
+@@ -0,0 +1,34 @@
++// SPDX-License-Identifier: BSD-2-Clause-Patent
++// QSH accelerometer orientation client (Phase M5). Attached by ShengQrtr on the
++// sensor PD service 400 over QRTR port 0x4002; publishes the panel edge / seq.
++#ifndef ICELAND_ORIENTATION_H
++#define ICELAND_ORIENTATION_H
++
++#include <stdint.h>
++#include <stdbool.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++enum {
++    ICELAND_ORIENT_EDGE_NONE = -1,
++    ICELAND_ORIENT_EDGE_TOP = 0,
++    ICELAND_ORIENT_EDGE_LEFT = 1,
++    ICELAND_ORIENT_EDGE_BOTTOM = 2,
++    ICELAND_ORIENT_EDGE_RIGHT = 3,
++};
++
++/* Written by IcelandOrientation.c, read by IcelandTelemetry.cpp. */
++extern volatile int32_t iceland_orientation_edge;
++extern volatile uint32_t iceland_orientation_seq;
++extern volatile int32_t iceland_orientation_stats[16];
++
++const char *iceland_orientation_edge_name(int32_t edge);
++void iceland_orientation_attach(void);
++void iceland_orientation_sleep(bool asleep);
++
++#ifdef __cplusplus
++}
++#endif
++#endif
+--- /dev/null
++++ b/package/sensors/build_sensors.py
+@@ -0,0 +1,188 @@
++# SPDX-License-Identifier: BSD-2-Clause-Patent
++"""Build helper for OnePlus Pad 3 Pro (OPD2513) Phase M5 QSH sensors:
++   - QcomQrtr.c / ShengQrtr.c / ShengAls.c / ShengTftp.c / IcelandFastRpc.cpp
++   - IcelandOrientation.c (QSH accelerometer -> panel edge/seq)
++   - ShengAlsHidService.cpp (macOS native ALS IOHIDEventService, 26C5035r ABI)
++"""
++import json
++import os
++import shutil
++from pathlib import Path
++
++
++def build_sensors_objects(
++    *,
++    tree: Path,
++    pkg: Path,
++    out: Path,
++    slide: int,
++    abi_sha: str,
++    pure_target: int,
++    sdk: str,
++    triple: str,
++    objcopy: str,
++    compile_c,
++    compile_cpp,
++    assemble,
++    make_late,
++    object_symbols,
++    object_vtable,
++    discriminator,
++    require,
++    run,
++):
++    sensors_dir = pkg / 'sensors'
++    sensors_out = out / 'sensors'
++    sensors_out.mkdir(parents=True, exist_ok=True)
++    ws_root = pkg.parents[2]
++    sheng_pkg = ws_root / 'checkouts/UniXNU-sheng/package'
++    common_dir = pkg / 'common'
++    require((sheng_pkg / 'ShengQrtr.c').is_file(), f'Missing {sheng_pkg / "ShengQrtr.c"}')
++    require((sheng_pkg / 'ShengAls.c').is_file(), f'Missing {sheng_pkg / "ShengAls.c"}')
++    require((sheng_pkg / 'ShengAlsHidService.cpp').is_file(), f'Missing {sheng_pkg / "ShengAlsHidService.cpp"}')
++
++    inc_flags = ('-I', str(sensors_dir), '-I', str(common_dir), '-I', str(sheng_pkg))
++    objs = []
++
++    c_sources = [
++        (sheng_pkg / 'QcomQrtr.c', 'QcomQrtr.o'),
++        (sheng_pkg / 'ShengQrtr.c', 'ShengQrtr.o'),
++        (sheng_pkg / 'ShengAls.c', 'ShengAls.o'),
++        (sheng_pkg / 'ShengTftp.c', 'ShengTftp.o'),
++        (sensors_dir / 'IcelandOrientation.c', 'IcelandOrientation.o'),
++    ]
++    for src, name in c_sources:
++        dst = sensors_out / name
++        compile_c(src, dst, inc_flags)
++        objs.append(dst)
++
++    fastrpc_o = sensors_out / 'IcelandFastRpc.o'
++    compile_cpp(sensors_dir / 'IcelandFastRpc.cpp', fastrpc_o, inc_flags)
++    objs.append(fastrpc_o)
++
++    # macOS native ALS IOHIDEventService (ShengAlsHidService.cpp), compiled with the pinned public
++    # IOHIDFamily headers and PAC-verified against hid-event-service-26C5035r.json.
++    als_abi_path = pkg / 'hid-event-service-26C5035r.json'
++    require(als_abi_path.is_file(), f'Missing {als_abi_path}')
++    iohid_src = (tree / 'refer/IOHIDFamily').resolve()
++    require((iohid_src / 'IOHIDFamily/IOHIDEventService.h').is_file(), f'Missing IOHIDFamily at {iohid_src}')
++    als_inc = sensors_out / 'include'
++    for src_sub, dst_sub in (
++        (iohid_src / 'IOHIDFamily', 'IOKit/hid'),
++        (iohid_src / 'IOHIDSystem/IOKit/hidsystem', 'IOKit/hidsystem'),
++    ):
++        dst = als_inc / dst_sub
++        dst.mkdir(parents=True, exist_ok=True)
++        for h in sorted(src_sub.glob('*.h')):
++            target_h = dst / h.name
++            if not target_h.exists():
++                shutil.copyfile(h, target_h)
++    als_hid_types = als_inc / 'IOKit/hid/IOHIDEventTypes.h'
++    if not als_hid_types.exists():
++        als_hid_types.write_text(
++            '#ifndef _IOKIT_HID_IOHIDEVENTTYPES_H\n'
++            '#define _IOKIT_HID_IOHIDEVENTTYPES_H\n'
++            '#include <stdint.h>\n'
++            'typedef uint32_t IOHIDEventType;\n'
++            'typedef uint32_t IOHIDEventField;\n'
++            'typedef uint32_t IOHIDEventOptionBits;\n'
++            'typedef uint8_t IOHIDEventPhaseBits;\n'
++            'typedef uint32_t IOHIDEventTimestampType;\n'
++            'typedef uint32_t IOHIDBiometricEventType;\n'
++            'typedef uint32_t IOHIDDigitizerTransducerType;\n'
++            'typedef uint32_t IOHIDUnicodeEncodingType;\n'
++            'typedef uint32_t IOHIDGenericGestureType;\n'
++            'typedef uint32_t IOHIDMotionType;\n'
++            'typedef uint32_t IOHIDMotionPath;\n'
++            'typedef uint32_t IOHIDPowerType;\n'
++            'typedef uint32_t IOHIDPowerSubType;\n'
++            'typedef uint32_t IOHIDProximityDetectionMask;\n'
++            'typedef double IOHIDDouble;\n'
++            'typedef double IOHIDFloat;\n'
++            'enum {\n'
++            '    kIOHIDEventTypeNULL = 0,\n'
++            '    kIOHIDEventTypeAmbientLightSensor = 12,\n'
++            '};\n'
++            'enum {\n'
++            '    kIOHIDEventOptionNone = 0,\n'
++            '    kIOHIDEventOptionContinuousTime = (1u << 23),\n'
++            '};\n'
++            '#endif\n'
++        )
++    macos_sdk = Path(os.environ.get('ICELAND_MACOS_SDK') or
++                     Path.home() / 'droidvm-build/macos/toolchains/sdks/MacOSX26.1.sdk')
++    macos_sdk_kernel_hdr = macos_sdk / 'System/Library/Frameworks/Kernel.framework/Versions/A/Headers'
++    sdk_kernel_hdr = Path(sdk) / 'System/Library/Frameworks/Kernel.framework/Versions/A/Headers'
++    if not sdk_kernel_hdr.is_dir():
++        sdk_kernel_hdr = tree / '.cache/fakeroot/System/Library/Frameworks/Kernel.framework/Versions/A/Headers'
++    sdk_usr_hdr = tree / '.cache/fakeroot/usr/include'
++    als_flags = (
++        '-I', str(als_inc),
++        '-I', str(sensors_dir),
++        '-I', str(sheng_pkg),
++        '-idirafter', str(macos_sdk_kernel_hdr),
++        '-idirafter', str(macos_sdk / 'usr/include'),
++        '-idirafter', str(sdk_kernel_hdr),
++        '-idirafter', str(sdk_usr_hdr),
++        '-Wno-deprecated-enum-enum-conversion',
++    )
++    als_obj = sensors_out / 'ShengAlsHidService.o'
++    compile_cpp(sheng_pkg / 'ShengAlsHidService.cpp', als_obj, als_flags)
++
++    als_abi = json.loads(als_abi_path.read_text())
++    require(als_abi['kernelcache_sha256'] == abi_sha, 'hid-event-service-26C5035r.json kernelcache mismatch')
++    als_slots = [(int(t, 16), int(d, 16)) for t, d in als_abi['slots']]
++    als_pure = {i for i, (t, _) in enumerate(als_slots) if t == pure_target}
++    als_raw = als_obj.read_bytes()
++    als_found = object_symbols(als_raw)
++    als_vtables = [n for n, _, k in als_found if n.startswith('__ZTV') and k != 1 and '9MetaClassE' not in n]
++    require(als_vtables, 'ShengAlsHidService: no IOHIDEventService vtable found')
++    als_bindings = {n: int(v, 16) + slide for n, v in als_abi['bindings'].items()}
++    als_by_div = {}
++    for idx, (_, d) in enumerate(als_slots):
++        als_by_div.setdefault(d, []).append(idx)
++    als_slot_of = {}
++    for vt_name in als_vtables:
++        for idx, entry in enumerate(object_vtable(als_raw, als_found, vt_name, len(als_slots))):
++            if entry and '17IOHIDEventService' in entry[0]:
++                require(als_slot_of.setdefault(entry[0], idx) == idx,
++                        f'{entry[0]}: one slot in ShengAlsHidService vtable')
++    for name in sorted({n for n, _, k in als_found if k == 1 and ('17IOHIDEventService' in n)} - set(als_bindings)):
++        if name in als_slot_of:
++            slot = als_slot_of[name]
++        else:
++            matches = als_by_div.get(discriminator(name[1:]), [])
++            require(len(matches) == 1, f'{name}: one original IOHIDEventService slot with its discriminator')
++            slot = matches[0]
++        require(slot not in als_pure, f'{name}: not an abstract original slot')
++        als_bindings[name] = als_slots[slot][0] + slide
++    for vt_name in als_vtables:
++        entries = object_vtable(als_raw, als_found, vt_name, len(als_slots))
++        require(all(entries), f'{vt_name}: at least the {len(als_slots)} IOHIDEventService entries')
++        for idx, (name, word) in enumerate(entries):
++            require(word >> 63 and word >> 48 & 1 and word >> 49 & 3 == 0 and
++                    (word >> 32) & 0xffff == als_slots[idx][1],
++                    f'{vt_name} slot {idx} ({name}) signed with the original diversity {als_slots[idx][1]:#x}')
++            if '17IOHIDEventService' in name:
++                require(als_bindings.get(name) == als_slots[idx][0] + slide,
++                        f'{vt_name} slot {idx} ({name}) is the original entry')
++
++    als_data = {'__ZN17IOHIDEventService10gMetaClassE', '__ZTV17IOHIDEventService'}
++    als_text, als_addrs = '.text\n.p2align 2\n', ''
++    for name, va in sorted(als_bindings.items()):
++        if name in als_data:
++            als_addrs += f'.globl {name}\n.set {name}, {va:#x}\n'
++        else:
++            als_addrs += f'.globl {name}.original\n.set {name}.original, {va:#x}\n'
++            als_text += f'.globl {name}\n{name}:\n bti c\n b {name}.original\n'
++    (sensors_out / 'als-hid-bindings.S').write_text(als_text)
++    (sensors_out / 'als-hid-addresses.S').write_text(als_addrs)
++    assemble(sensors_out / 'als-hid-bindings.S', sensors_out / 'als-hid-bindings.o')
++    assemble(sensors_out / 'als-hid-addresses.S', sensors_out / 'als-hid-addresses.o')
++    als_late = sensors_out / 'ShengAlsHidService.late.o'
++    make_late(objcopy, als_obj, als_late, 'ShengAlsHidService.cpp')
++    objs += [als_late, sensors_out / 'als-hid-bindings.o', sensors_out / 'als-hid-addresses.o']
++
++    print(f'SUCCESS IcelandSensors+QSH (26C5035r): {len(objs)} objects, '
++          f'{len(als_bindings)} IOHIDEventService bindings, ALS vtables {als_vtables}')
++    return objs
+--- /dev/null
++++ b/package/sensors/IcelandFastRpc.cpp
+@@ -0,0 +1,770 @@
++/* SPDX-License-Identifier: BSD-2-Clause-Patent */
++/* OnePlus Pad 3 Pro (OPD2513 / SM8850P) ADSP FastRPC reverse-RPC daemon (sensorspd).
++ * Hardware values from the OPD2513 DTB qcom,fastrpc node:
++ *   compute-cb@1 pd-type=1: iommus <0x1003 0x80>, <0x1043 0x20>
++ *   compute-cb@3 pd-type=3 (sensors PD): iommus <0x1005 0x80>, <0x1045 0x20>
++ * Maps those stream groups to the shared SMMU bypass bank with readback (IcelandSmmuBypass.h,
++ * no Apps SMMU global sCR0/TLBI writes). Sensor config/registry files come only from the
++ * machine-local SSCPACK1 pack staged in the boot add-on; no SM8550 registry is embedded. */
++#include <IOKit/IOLib.h>
++#include <IOKit/IOBufferMemoryDescriptor.h>
++#include <IOKit/IODeviceMemory.h>
++#include <IOKit/IOMemoryDescriptor.h>
++#include <IOKit/IOLocks.h>
++#include <kern/thread.h>
++#include <kern/sched_prim.h>
++#include <kern/clock.h>
++#include <libkern/c++/OSSharedPtr.h>
++#include <pexpert/pexpert.h>
++#include <string.h>
++#include "ShengAdsp.h"
++#include "IcelandSensorsVfs.h"
++extern "C" {
++#include "IcelandSmmuBypass.h"
++#include "QcomFastrpcProto.h"
++#include "QcomFastrpcListener.h"
++uint32_t sheng_qrtr_servloc_answered(void) __attribute__((weak_import));
++int sheng_fw_open(const char *path, void **handle, uint64_t *size) __attribute__((weak_import));
++int sheng_fw_read(void *handle, uint64_t offset, void *to, size_t length) __attribute__((weak_import));
++void sheng_fw_close(void *handle) __attribute__((weak_import));
++}
++
++extern "C" {
++/* [0] stage (0=idle,1=root,2=wait_sl,4=sns,6=init2,7=open_def,8=reg_def,9=next2,negative=err),
++ * [1] last rv, [2] smmu_cb, [3] rx_count, [4] flis_calls, [5] vfs_hits, [6] vfs_misses,
++ * [7] vfs_writes, [8] dma_pa_lo, [9] heap_pa_lo, [10] ch_up, [11] def_handle, [12] tx_count,
++ * [13] last_sc, [14] last_handle, [15] ro_file_count */
++volatile int32_t native_fastrpc_stats[16];
++char native_fastrpc_misses[192];
++}
++
++namespace {
++
++constexpr uint64_t kSmmuBase = 0x15000000ull;
++constexpr size_t   kSmmuSize = 0x00100000u;
++struct FrpcStreamGroup { uint16_t stream, mask; };
++constexpr FrpcStreamGroup kFrpcStreams[] = {
++    { 0x1003u, 0x80u }, /* compute-cb@1 pd-type=1 root */ { 0x1043u, 0x20u },
++    { 0x1005u, 0x80u }, /* compute-cb@3 pd-type=3 sensors */ { 0x1045u, 0x20u },
++};
++constexpr uint32_t kFrpcRxMax = 256u;
++constexpr uint32_t kFrpcRxQueue = 8u;
++constexpr size_t   kHeapBytes = FLIS_HEAP_MIN_BYTES; /* 256 KiB */
++/* OPD2513 verified clean low-4GiB RAM window 0xa6400000..0xc3dcffff; reuse the
++ * free tail of the existing AudioProbe reservation 0xac000000..0xac100000
++ * (AudioProbe uses only 64 KiB at 0xac000000). pmap maps this range Normal-NC
++ * (iceland-wifi-dma-normal-nc.patch), so memset/dc zva never hit Device-GRE. */
++constexpr uint64_t kLowDmaPa  = 0xac020000ull;
++constexpr uint64_t kLowHeapPa = 0xac030000ull;
++constexpr uint32_t kAllocMagic = 0x534e5356u; /* 'SNSV' */
++
++struct AllocHdr {
++    uint32_t magic;
++    uint32_t total;
++    uint64_t pad;
++};
++
++struct Region {
++    IOMemoryMap *map = nullptr;
++    uintptr_t va = 0;
++};
++
++struct DmaBuf {
++    IOBufferMemoryDescriptor *desc = nullptr;
++    IOMemoryMap *map = nullptr;
++    uint8_t *va = nullptr;
++    uint64_t pa = 0;
++    size_t bytes = 0;
++};
++
++struct RxSlot {
++    uint32_t len;
++    uint8_t data[kFrpcRxMax];
++};
++
++struct FastRpcState {
++    IOLock *vfsLock = nullptr;
++    IOLock *rxLock = nullptr;
++    ShengSensorsVfs vfs{};
++    ShengAdspChannel *ch = nullptr;
++    uint8_t *packBlob = nullptr;
++    uint32_t packSize = 0;
++    ShengSensorRegFile *roFiles = nullptr;
++    uint32_t roCount = 0;
++    bool packAttempted = false;
++
++    Region smmu{};
++    bool smmuActive = false;
++    uint32_t smmuCb = 0;
++    DmaBuf dma{};
++    DmaBuf heap{};
++
++    volatile uint32_t eventBits = 0;
++    volatile uint32_t chUp = 0;
++    RxSlot rxQ[kFrpcRxQueue]{};
++    uint32_t rxHead = 0;
++    uint32_t rxCount = 0;
++
++    uint8_t stage = 0;
++    uint8_t txPending = 0;
++    uint32_t out0Off = 0;
++    uint32_t defHandle = 0;
++    QcomFastrpcMsg msg{};
++    QcomFastrpcListener flis{};
++    bool started = false;
++};
++
++FastRpcState gFrpc;
++constexpr uint32_t kEvState = 1u;
++constexpr uint32_t kEvRx = 2u;
++
++inline uint32_t rd32(uintptr_t base, uint32_t off)
++{
++    const uint32_t v = *reinterpret_cast<volatile uint32_t *>(base + off);
++    __asm__ volatile("dsb ld" ::: "memory");
++    return v;
++}
++
++inline void wr32(uintptr_t base, uint32_t off, uint32_t v)
++{
++    __asm__ volatile("dsb st" ::: "memory");
++    *reinterpret_cast<volatile uint32_t *>(base + off) = v;
++    __asm__ volatile("dsb sy" ::: "memory");
++}
++
++void cleanInvPoC(const void *addr, size_t len)
++{
++    if (!addr || len == 0) return;
++    uintptr_t p = reinterpret_cast<uintptr_t>(addr) & ~63ull;
++    const uintptr_t end = reinterpret_cast<uintptr_t>(addr) + len;
++    for (; p < end; p += 64u) {
++        __asm__ volatile("dc civac, %0" :: "r"(p) : "memory");
++    }
++    __asm__ volatile("dsb sy" ::: "memory");
++}
++
++void *vfsAlloc(void *ctx, size_t n)
++{
++    (void)ctx;
++    if (n > 512u * 1024u) return nullptr;
++    const size_t total = sizeof(AllocHdr) + n;
++    auto *h = static_cast<AllocHdr *>(IOMallocData(total));
++    if (!h) return nullptr;
++    h->magic = kAllocMagic;
++    h->total = static_cast<uint32_t>(total);
++    h->pad = 0;
++    return h + 1;
++}
++
++void vfsFree(void *ctx, void *p)
++{
++    (void)ctx;
++    if (!p) return;
++    auto *h = static_cast<AllocHdr *>(p) - 1;
++    if (h->magic != kAllocMagic || h->total < sizeof(AllocHdr)) return;
++    const size_t total = h->total;
++    h->magic = 0;
++    IOFreeData(h, total);
++}
++
++void ensureVfsInit()
++{
++    if (gFrpc.vfsLock) return;
++    gFrpc.vfsLock = IOLockAlloc();
++    if (!gFrpc.vfsLock) return;
++    sheng_sns_vfs_init(&gFrpc.vfs, gFrpc.roFiles, gFrpc.roCount,
++                       vfsAlloc, vfsFree, nullptr);
++    native_fastrpc_stats[15] = static_cast<int32_t>(gFrpc.roCount);
++}
++
++inline uint32_t pack_le32(const uint8_t *p)
++{
++    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
++}
++inline uint64_t pack_le64(const uint8_t *p)
++{
++    return (uint64_t)pack_le32(p) | ((uint64_t)pack_le32(p + 4) << 32);
++}
++
++bool parseSensorPack(uint8_t *buf, uint32_t size)
++{
++    if (!buf || size < 32u || memcmp(buf, "SSCPACK1", 8) != 0) return false;
++    const uint32_t count = pack_le32(buf + 8);
++    const uint32_t names = pack_le32(buf + 12);
++    const uint64_t total = pack_le64(buf + 16);
++    const uint32_t sum = pack_le32(buf + 24);
++    const uint32_t zero = pack_le32(buf + 28);
++    constexpr uint32_t kMaxEntries = 8192u, kMaxNames = 0x100000u;
++    if (total != size || zero != 0u || count > kMaxEntries || names > kMaxNames) return false;
++    const uint64_t tableBytes = (uint64_t)count * 24ull;
++    if (32ull + tableBytes + names > size) return false;
++    uint32_t sumCalc = 0u;
++    for (uint64_t i = 0; i < tableBytes + names; ++i) sumCalc += buf[32u + (uint32_t)i];
++    if (sumCalc != sum) return false;
++    const uint32_t namesOff = 32u + (uint32_t)tableBytes;
++    const uint32_t dataStart = namesOff + names;
++    uint32_t files = 0u;
++    for (uint32_t i = 0; i < count; ++i) {
++        const uint8_t *e = buf + 32u + i * 24u;
++        const uint32_t nameOff = pack_le32(e + 16);
++        const uint32_t flags = pack_le32(e + 20);
++        if (nameOff >= names) return false;
++        const char *name = reinterpret_cast<const char *>(buf + namesOff + nameOff);
++        size_t nlen = 0;
++        while (nlen < names - nameOff && name[nlen]) ++nlen;
++        if (nlen == 0u || nlen >= names - nameOff || nlen >= 255u || name[0] != '/') return false;
++        for (size_t k = 0; k + 1u < nlen; ++k) {
++            if (name[k] == '/' && name[k + 1u] == '.') return false;
++        }
++        if (flags & 1u) continue;
++        const uint64_t off = pack_le64(e);
++        const uint64_t esz = pack_le64(e + 8);
++        if (off < dataStart || off > size || esz > (uint64_t)size - off || esz > 0xffffffffull) return false;
++        files++;
++    }
++    if (!files) return false;
++    auto *rf = static_cast<ShengSensorRegFile *>(IOMallocData(sizeof(ShengSensorRegFile) * files));
++    if (!rf) return false;
++    uint32_t at = 0u;
++    for (uint32_t i = 0; i < count && at < files; ++i) {
++        const uint8_t *e = buf + 32u + i * 24u;
++        const uint32_t nameOff = pack_le32(e + 16);
++        const uint32_t flags = pack_le32(e + 20);
++        if (flags & 1u) continue;
++        const char *name = reinterpret_cast<const char *>(buf + namesOff + nameOff);
++        rf[at].path = name + 1; /* VFS normalizes leading slashes anyway */
++        rf[at].data = buf + (size_t)pack_le64(e);
++        rf[at].size = (uint32_t)pack_le64(e + 8);
++        at++;
++    }
++    gFrpc.roFiles = rf;
++    gFrpc.roCount = files;
++    return true;
++}
++
++bool loadSensorPack(bool force)
++{
++    if (gFrpc.roCount) return true;
++    if (!force && gFrpc.packAttempted) return false;
++    gFrpc.packAttempted = true;
++    static const char *const candidates[] = {
++        "/private/var/ngpu/firmware/sensors/registry.pack",
++        "/private/var/firmware/sensors/registry.pack",
++    };
++    for (unsigned c = 0; c < sizeof(candidates) / sizeof(candidates[0]); ++c) {
++        void *file = nullptr;
++        uint64_t fsize = 0;
++        if (!&sheng_fw_open || !&sheng_fw_read || !&sheng_fw_close) return false;
++        if (sheng_fw_open(candidates[c], &file, &fsize) != 0 || !file) continue;
++        if (fsize < 32ull || fsize > (4ull << 20)) { sheng_fw_close(file); continue; }
++        auto *buf = static_cast<uint8_t *>(IOMallocData((vm_size_t)fsize));
++        if (!buf) { sheng_fw_close(file); continue; }
++        const bool readOk = (sheng_fw_read(file, 0, buf, (size_t)fsize) == 0);
++        sheng_fw_close(file);
++        if (!readOk || !parseSensorPack(buf, (uint32_t)fsize)) {
++            IOFreeData(buf, (vm_size_t)fsize);
++            continue;
++        }
++        gFrpc.packBlob = buf;
++        gFrpc.packSize = (uint32_t)fsize;
++        if (gFrpc.vfsLock) {
++            IOLockLock(gFrpc.vfsLock);
++            sheng_sns_vfs_init(&gFrpc.vfs, gFrpc.roFiles, gFrpc.roCount, vfsAlloc, vfsFree, nullptr);
++            IOLockUnlock(gFrpc.vfsLock);
++        }
++        native_fastrpc_stats[15] = static_cast<int32_t>(gFrpc.roCount);
++        IOLog("[fastrpc] sensor pack %s loaded: %u files, %u bytes\n", candidates[c], gFrpc.roCount, gFrpc.packSize);
++        return true;
++    }
++    IOLog("[fastrpc] no SSCPACK1 sensor registry pack staged (run scripts/extract-opd2513-sensor-registry.sh)\n");
++    return false;
++}
++
++void wakeWorker(uint32_t bits)
++{
++    __atomic_fetch_or(&gFrpc.eventBits, bits, __ATOMIC_RELEASE);
++    thread_wakeup(reinterpret_cast<event_t>(const_cast<uint32_t *>(&gFrpc.eventBits)));
++}
++
++uint32_t waitWorker(uint32_t timeoutMs)
++{
++    uint32_t bits = __atomic_exchange_n(&gFrpc.eventBits, 0u, __ATOMIC_ACQ_REL);
++    if (bits) return bits;
++    uint64_t deadline = 0;
++    clock_interval_to_deadline(timeoutMs, kMillisecondScale, &deadline);
++    assert_wait_deadline(reinterpret_cast<event_t>(const_cast<uint32_t *>(&gFrpc.eventBits)), THREAD_UNINT, deadline);
++    bits = __atomic_exchange_n(&gFrpc.eventBits, 0u, __ATOMIC_ACQ_REL);
++    if (bits) {
++        clear_wait(current_thread(), THREAD_AWAKENED);
++        return bits;
++    }
++    thread_block(THREAD_CONTINUE_NULL);
++    return __atomic_exchange_n(&gFrpc.eventBits, 0u, __ATOMIC_ACQ_REL);
++}
++
++void onState(void *ctx, int up)
++{
++    (void)ctx;
++    __atomic_store_n(&gFrpc.chUp, up ? 1u : 0u, __ATOMIC_RELEASE);
++    native_fastrpc_stats[10] = up ? 1 : 0;
++    wakeWorker(kEvState);
++}
++
++void onRx(void *ctx, const uint8_t *data, uint32_t length)
++{
++    (void)ctx;
++    if (!gFrpc.rxLock || !data || !length || length > kFrpcRxMax) return;
++    IOLockLock(gFrpc.rxLock);
++    if (gFrpc.rxCount < kFrpcRxQueue) {
++        RxSlot &slot = gFrpc.rxQ[(gFrpc.rxHead + gFrpc.rxCount) % kFrpcRxQueue];
++        memcpy(slot.data, data, length);
++        slot.len = length;
++        gFrpc.rxCount++;
++    }
++    IOLockUnlock(gFrpc.rxLock);
++    native_fastrpc_stats[3] = native_fastrpc_stats[3] + 1;
++    wakeWorker(kEvRx);
++}
++
++int popRx(uint8_t *out, uint32_t cap)
++{
++    if (!gFrpc.rxLock) return 0;
++    int len = 0;
++    IOLockLock(gFrpc.rxLock);
++    if (gFrpc.rxCount > 0 && gFrpc.rxQ[gFrpc.rxHead].len <= cap) {
++        RxSlot &slot = gFrpc.rxQ[gFrpc.rxHead];
++        memcpy(out, slot.data, slot.len);
++        len = static_cast<int>(slot.len);
++        gFrpc.rxHead = (gFrpc.rxHead + 1u) % kFrpcRxQueue;
++        gFrpc.rxCount--;
++    }
++    IOLockUnlock(gFrpc.rxLock);
++    return len;
++}
++
++uint32_t smmuRd(void *ctx, unsigned off)
++{
++    return rd32(reinterpret_cast<uintptr_t>(ctx), off);
++}
++
++void smmuWr(void *ctx, unsigned off, uint32_t v)
++{
++    wr32(reinterpret_cast<uintptr_t>(ctx), off, v);
++}
++
++bool mapSmmuComputeCb3()
++{
++    IODeviceMemory *mem = IODeviceMemory::withRange(kSmmuBase, kSmmuSize);
++    if (!mem) return false;
++    gFrpc.smmu.map = mem->map(kIOMapAnywhere | kIOMapInhibitCache);
++    mem->release();
++    if (!gFrpc.smmu.map) return false;
++    gFrpc.smmu.va = static_cast<uintptr_t>(gFrpc.smmu.map->getVirtualAddress());
++    if (!gFrpc.smmu.va) return false;
++
++    const uint64_t lo = gFrpc.dma.pa < gFrpc.heap.pa ? gFrpc.dma.pa : gFrpc.heap.pa;
++    const uint64_t hiDma = gFrpc.dma.pa + gFrpc.dma.bytes;
++    const uint64_t hiHeap = gFrpc.heap.pa + gFrpc.heap.bytes;
++    const uint64_t hi = hiDma > hiHeap ? hiDma : hiHeap;
++    if (hi <= lo || hi > 0x100000000ull) return false;
++
++    struct smmu_io io = { reinterpret_cast<void *>(gFrpc.smmu.va), smmuRd, smmuWr };
++    uint32_t bank = 0u;
++    for (unsigned i = 0; i < sizeof(kFrpcStreams) / sizeof(kFrpcStreams[0]); ++i) {
++        struct smmu_plan plan = smmu_plan_bypass_masked(&io, kFrpcStreams[i].stream,
++                                                         kFrpcStreams[i].mask, lo, hi - lo);
++        const char *err = plan.error ? plan.error :
++            smmu_configure_bypass_masked(&io, &plan, kFrpcStreams[i].stream, kFrpcStreams[i].mask);
++        if (err) {
++            native_fastrpc_stats[2] = -static_cast<int32_t>(i + 1u);
++            return false;
++        }
++        bank = plan.bank;
++    }
++    gFrpc.smmuCb = bank;
++    gFrpc.smmuActive = true;
++    native_fastrpc_stats[2] = static_cast<int32_t>(bank);
++    return true;
++}
++
++bool mapReservedDma32(DmaBuf &d, uint64_t pa, size_t bytes)
++{
++    if (!pa || !bytes || (pa & 0xfffu) != 0u || pa > 0x100000000ull || bytes > 0x100000000ull - pa) return false;
++    const uint64_t granule = PAGE_SIZE;
++    const uint64_t off = pa & (granule - 1u);
++    const uint64_t span = (bytes + off + granule - 1u) & ~(granule - 1u);
++    IODeviceMemory *mem = IODeviceMemory::withRange(pa - off, span);
++    if (!mem) return false;
++    /* Write-combined (Normal Non-Cacheable): memset/memcpy require normal memory on ARM64. */
++    d.map = mem->map(kIOMapAnywhere | kIOMapWriteCombineCache);
++    mem->release();
++    if (!d.map) return false;
++    d.va = reinterpret_cast<uint8_t *>(d.map->getVirtualAddress() + off);
++    d.pa = pa;
++    d.bytes = bytes;
++    memset(d.va, 0, bytes);
++    cleanInvPoC(d.va, bytes);
++    return true;
++}
++
++bool allocDma32(DmaBuf &d, size_t bytes)
++{
++    d.desc = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
++        kernel_task,
++        static_cast<IOOptionBits>(kIODirectionInOut) | static_cast<IOOptionBits>(kIOMemoryPhysicallyContiguous),
++        bytes, 0xfffff000ull);
++    if (!d.desc) return false;
++    if (d.desc->prepare() != kIOReturnSuccess) {
++        d.desc->release();
++        d.desc = nullptr;
++        return false;
++    }
++    IOByteCount segLen = 0;
++    const addr64_t pa = d.desc->getPhysicalSegment(0, &segLen, kIOMemoryMapperNone);
++    if (!pa || pa + bytes > 0x100000000ull || segLen < bytes || (pa & 0xfffu) != 0u) {
++        d.desc->complete();
++        d.desc->release();
++        d.desc = nullptr;
++        return false;
++    }
++    d.map = d.desc->createMappingInTask(kernel_task, 0, kIOMapAnywhere | kIOMapWriteCombineCache);
++    if (!d.map) {
++        d.desc->complete();
++        d.desc->release();
++        d.desc = nullptr;
++        return false;
++    }
++    d.va = reinterpret_cast<uint8_t *>(d.map->getVirtualAddress());
++    d.pa = static_cast<uint64_t>(pa);
++    d.bytes = bytes;
++    memset(d.va, 0, bytes);
++    cleanInvPoC(d.va, bytes);
++    return true;
++}
++
++bool setupDmaBuffers()
++{
++    uint64_t dmaPa = kLowDmaPa;
++    uint64_t heapPa = kLowHeapPa;
++    uint64_t overrideBase = 0;
++    if (PE_parse_boot_argn("fastrpc-pa", &overrideBase, sizeof(overrideBase))) {
++        dmaPa = overrideBase;
++        heapPa = overrideBase ? overrideBase + 0x10000ull : 0ull;
++    }
++    if (dmaPa && heapPa &&
++        mapReservedDma32(gFrpc.dma, dmaPa, QCOM_FASTRPC_PAGE_SIZE) &&
++        mapReservedDma32(gFrpc.heap, heapPa, kHeapBytes)) {
++        return true;
++    }
++    if (gFrpc.dma.map) { gFrpc.dma.map->release(); gFrpc.dma = {}; }
++    if (gFrpc.heap.map) { gFrpc.heap.map->release(); gFrpc.heap = {}; }
++    return allocDma32(gFrpc.dma, QCOM_FASTRPC_PAGE_SIZE) && allocDma32(gFrpc.heap, kHeapBytes);
++}
++
++int flisReadCb(void *ctx, const char *path, uint8_t **outBuf, uint32_t *outLen)
++{
++    (void)ctx;
++    ensureVfsInit();
++    if (!gFrpc.roCount) loadSensorPack(false);
++    if (!gFrpc.vfsLock) return -1;
++    IOLockLock(gFrpc.vfsLock);
++    const int rc = sheng_sns_vfs_read(&gFrpc.vfs, path, outBuf, outLen);
++    IOLockUnlock(gFrpc.vfsLock);
++    if (rc == 0) native_fastrpc_stats[5] = native_fastrpc_stats[5] + 1;
++    else native_fastrpc_stats[6] = native_fastrpc_stats[6] + 1;
++    return rc;
++}
++
++int flisWriteCb(void *ctx, const char *path, uint32_t offset, const uint8_t *buf, uint32_t len)
++{
++    (void)ctx;
++    ensureVfsInit();
++    if (!gFrpc.vfsLock) return -1;
++    IOLockLock(gFrpc.vfsLock);
++    const int rc = sheng_sns_vfs_write_at(&gFrpc.vfs, path, offset, buf, len);
++    IOLockUnlock(gFrpc.vfsLock);
++    if (rc == 0) native_fastrpc_stats[7] = native_fastrpc_stats[7] + 1;
++    return rc;
++}
++
++void flisFreeCb(void *ctx, uint8_t *buf)
++{
++    (void)ctx;
++    vfsFree(nullptr, buf);
++}
++
++int flisStatCb(void *ctx, const char *path, int *outIsDir, uint64_t *outSize)
++{
++    (void)ctx;
++    ensureVfsInit();
++    if (!gFrpc.roCount) loadSensorPack(false);
++    if (!gFrpc.vfsLock) return -1;
++    IOLockLock(gFrpc.vfsLock);
++    const int rc = sheng_sns_vfs_stat(&gFrpc.vfs, path, outIsDir, outSize);
++    IOLockUnlock(gFrpc.vfsLock);
++    return rc;
++}
++
++uint32_t gMissPos = 0;
++
++void appendMissStr(const char *s, size_t maxLen)
++{
++    if (!s) return;
++    size_t n = 0;
++    while (s[n] && n < maxLen) {
++        if (gMissPos + 1u >= sizeof(native_fastrpc_misses)) return;
++        native_fastrpc_misses[gMissPos++] = s[n++];
++    }
++    native_fastrpc_misses[gMissPos] = '\0';
++}
++
++void flisLogCb(void *ctx, const char *op, const char *s, uint32_t a, uint32_t b)
++{
++    (void)ctx;
++    if (!op) return;
++    const bool isMiss =
++        (strcmp(op, "STD_OPEN_MISS") == 0) ||
++        (strcmp(op, "STD_STAT_MISS") == 0) ||
++        (strcmp(op, "STD_OPENDIR_MISS") == 0);
++    const bool isUnsup =
++        (strcmp(op, "STD_UNSUP") == 0) ||
++        (strcmp(op, "STD_EXT_UNSUP") == 0) ||
++        (strcmp(op, "RPC_UNSUP") == 0);
++    if (!isMiss && !isUnsup) return;
++    if (gMissPos > 0u && gMissPos + 2u < sizeof(native_fastrpc_misses)) {
++        native_fastrpc_misses[gMissPos++] = ' ';
++        native_fastrpc_misses[gMissPos] = '\0';
++    }
++    const char *tag = isMiss ? (op[4] == 'O' && op[8] == 'D' ? "D:" : (op[4] == 'S' ? "S:" : "F:")) : "U:";
++    appendMissStr(tag, 2u);
++    if (isMiss && s) {
++        const char *base = s;
++        for (const char *p = s; *p; ++p) {
++            if (*p == '/' || *p == '\\') base = p + 1;
++        }
++        appendMissStr(base, 44u);
++    } else {
++        char num[20];
++        static const char hex[] = "0123456789abcdef";
++        int k = 0;
++        for (int i = 28; i >= 0; i -= 4) num[k++] = hex[(a >> i) & 0xfu];
++        num[k++] = '/';
++        for (int i = 28; i >= 0; i -= 4) num[k++] = hex[(b >> i) & 0xfu];
++        num[k] = '\0';
++        appendMissStr(num, 17u);
++    }
++}
++
++int flisListDirCb(void *ctx, const char *path, uint8_t **outNames, uint32_t *outLen)
++{
++    (void)ctx;
++    ensureVfsInit();
++    if (!gFrpc.roCount) loadSensorPack(false);
++    if (!gFrpc.vfsLock) return -1;
++    IOLockLock(gFrpc.vfsLock);
++    const int rc = sheng_sns_vfs_list_dir(&gFrpc.vfs, path, outNames, outLen);
++    IOLockUnlock(gFrpc.vfsLock);
++    return rc;
++}
++
++void queueStage(uint8_t stage)
++{
++    int rc = -1;
++    if (stage == 1u) {
++        rc = qcom_fastrpc_build_attach_pd(gFrpc.dma.va, gFrpc.dma.pa, 1u, 100, QCOM_FASTRPC_PD_ROOT, &gFrpc.msg);
++    } else if (stage == 4u) {
++        rc = qcom_fastrpc_build_attach_sns(gFrpc.dma.va, gFrpc.dma.pa, 4u, 103, &gFrpc.msg);
++    } else if (stage == 6u) {
++        rc = qcom_fastrpc_build_invoke0(gFrpc.dma.va, gFrpc.dma.pa, 6u, 103, QCOM_FASTRPC_PD_SENSORS,
++                                        3u, 3u /* adsp_listener_init2 */, &gFrpc.msg);
++    } else if (stage == 7u) {
++        rc = qcom_fastrpc_build_remotectl_open(gFrpc.dma.va, gFrpc.dma.pa, 7u, 103, QCOM_FASTRPC_PD_SENSORS,
++                                               "adsp_default_listener", &gFrpc.out0Off, &gFrpc.msg);
++    } else if (stage == 8u) {
++        rc = qcom_fastrpc_build_invoke0(gFrpc.dma.va, gFrpc.dma.pa, 8u, 103, QCOM_FASTRPC_PD_SENSORS,
++                                        gFrpc.defHandle, 0u /* adsp_default_listener_register */, &gFrpc.msg);
++    } else if (stage == 9u) {
++        rc = qcom_flis_build_next2(&gFrpc.flis, gFrpc.heap.va, gFrpc.heap.pa,
++                                   103, QCOM_FASTRPC_PD_SENSORS, 0u, 0, 0u, &gFrpc.msg);
++        if (rc == 0) {
++            cleanInvPoC(gFrpc.heap.va + FLIS_META_OFF, QCOM_FASTRPC_PAGE_SIZE);
++            gFrpc.stage = stage;
++            gFrpc.txPending = 1u;
++            native_fastrpc_stats[0] = stage;
++        }
++        return;
++    }
++    if (rc == 0) {
++        cleanInvPoC(gFrpc.dma.va, QCOM_FASTRPC_PAGE_SIZE);
++        gFrpc.stage = stage;
++        gFrpc.txPending = 1u;
++        native_fastrpc_stats[0] = stage;
++    }
++}
++
++void pumpTx()
++{
++    if (!gFrpc.txPending || !gFrpc.ch || !__atomic_load_n(&gFrpc.chUp, __ATOMIC_ACQUIRE)) return;
++    if (sheng_adsp_send(gFrpc.ch, &gFrpc.msg, static_cast<uint32_t>(sizeof(gFrpc.msg))) == 0) {
++        gFrpc.txPending = 0u;
++        native_fastrpc_stats[12] = native_fastrpc_stats[12] + 1;
++    }
++}
++
++void handleRx(const uint8_t *rx, uint32_t len)
++{
++    uint64_t rctx = 0;
++    int32_t rv = -1;
++    if (qcom_fastrpc_parse_rsp(rx, len, &rctx, &rv) != 0) return;
++    native_fastrpc_stats[1] = rv;
++
++    const uint8_t st = gFrpc.stage;
++    if (st == 9u) {
++        if (rv != 0) {
++            gFrpc.stage = 10u;
++            native_fastrpc_stats[0] = -9;
++            return;
++        }
++        cleanInvPoC(gFrpc.heap.va + FLIS_META_OFF, QCOM_FASTRPC_PAGE_SIZE);
++        const auto *out0 = reinterpret_cast<const uint32_t *>(gFrpc.heap.va + FLIS_META_OFF + gFrpc.flis.out0_off);
++        const uint32_t lctx = out0[0], lhandle = out0[1], lsc = out0[2], lreq = out0[3];
++        if (lreq > 0u && lreq <= FLIS_IN_CAP) {
++            cleanInvPoC(gFrpc.heap.va + FLIS_IN_OFF, lreq);
++        }
++        uint32_t prevLen = 0u;
++        const int32_t prevRes = qcom_flis_dispatch(&gFrpc.flis, gFrpc.heap.va, lhandle, lsc, lreq, &prevLen);
++        native_fastrpc_stats[4] = static_cast<int32_t>(gFrpc.flis.calls);
++        native_fastrpc_stats[13] = static_cast<int32_t>(lsc);
++        native_fastrpc_stats[14] = static_cast<int32_t>(lhandle);
++        if (prevLen > 0u) cleanInvPoC(gFrpc.heap.va + FLIS_PREV_OFF, prevLen);
++        if (qcom_flis_build_next2(&gFrpc.flis, gFrpc.heap.va, gFrpc.heap.pa,
++                                  103, QCOM_FASTRPC_PD_SENSORS, lctx, prevRes, prevLen, &gFrpc.msg) == 0) {
++            cleanInvPoC(gFrpc.heap.va + FLIS_META_OFF, QCOM_FASTRPC_PAGE_SIZE);
++            gFrpc.txPending = 1u;
++            pumpTx();
++        }
++        return;
++    }
++
++    uint32_t w0 = 0, w1 = 0;
++    if (gFrpc.out0Off + 8u <= QCOM_FASTRPC_PAGE_SIZE) {
++        cleanInvPoC(gFrpc.dma.va, QCOM_FASTRPC_PAGE_SIZE);
++        const auto *out0 = reinterpret_cast<const uint32_t *>(gFrpc.dma.va + gFrpc.out0Off);
++        w0 = out0[0];
++        w1 = out0[1];
++    }
++
++    if (st == 1u) {
++        gFrpc.stage = 2u;
++        native_fastrpc_stats[0] = 2;
++    } else if (st == 4u && rv == 0) {
++        queueStage(6u);
++    } else if (st == 6u && rv == 0) {
++        queueStage(7u);
++    } else if (st == 7u && rv == 0 && w1 == 0u) {
++        gFrpc.defHandle = w0;
++        native_fastrpc_stats[11] = static_cast<int32_t>(w0);
++        queueStage(8u);
++    } else if (st == 8u && rv == 0) {
++        gMissPos = 0;
++        native_fastrpc_misses[0] = '\0';
++        qcom_flis_init(&gFrpc.flis, flisReadCb, flisFreeCb, flisStatCb, flisListDirCb, flisLogCb, nullptr);
++        qcom_flis_set_write_cb(&gFrpc.flis, flisWriteCb);
++        queueStage(9u);
++    } else {
++        gFrpc.stage = 10u;
++        native_fastrpc_stats[0] = -static_cast<int32_t>(st);
++    }
++    pumpTx();
++}
++
++void fastrpcThread(void *, wait_result_t)
++{
++    thread_set_thread_name(current_thread(), "iceland-fastrpc");
++    /* Load the machine-local SSCPACK1 registry pack once VFS/root is up, while leaving
++     * early boot SMMU users (Wi-Fi, UFS, Touch, BT, Audio, Video) time to finish. */
++    IOSleep(1500);
++    (void)loadSensorPack(true);
++    IOSleep(2500);
++
++    if (!setupDmaBuffers()) {
++        native_fastrpc_stats[0] = -1;
++        return;
++    }
++    native_fastrpc_stats[8] = static_cast<int32_t>(gFrpc.dma.pa & 0xffffffffull);
++    native_fastrpc_stats[9] = static_cast<int32_t>(gFrpc.heap.pa & 0xffffffffull);
++
++    if (!mapSmmuComputeCb3()) {
++        native_fastrpc_stats[0] = -2;
++        return;
++    }
++
++    if (!gFrpc.ch) {
++        native_fastrpc_stats[0] = -3;
++        return;
++    }
++
++    for (;;) {
++        const uint32_t waitMs = (gFrpc.stage == 2u || gFrpc.txPending) ? 200u : 5000u;
++        (void)waitWorker(waitMs);
++        const bool up = __atomic_load_n(&gFrpc.chUp, __ATOMIC_ACQUIRE) != 0u;
++        if (!up) {
++            if (gFrpc.stage != 0u) {
++                qcom_flis_shutdown(&gFrpc.flis);
++                gFrpc.stage = 0u;
++                gFrpc.txPending = 0u;
++                native_fastrpc_stats[0] = 0;
++            }
++            continue;
++        }
++        if (gFrpc.stage == 0u) {
++            queueStage(1u);
++        } else if (gFrpc.stage == 2u && !gFrpc.txPending &&
++                   &sheng_qrtr_servloc_answered && sheng_qrtr_servloc_answered() >= 7u) {
++            queueStage(4u);
++        }
++        pumpTx();
++        uint8_t rx[kFrpcRxMax];
++        for (unsigned n = 0; n < 128u; ++n) {
++            const int len = popRx(rx, sizeof(rx));
++            if (len <= 0) break;
++            handleRx(rx, static_cast<uint32_t>(len));
++        }
++    }
++}
++
++} // namespace
++
++extern "C" int sheng_sns_host_read(const char *path, uint8_t **out_buf, uint32_t *out_len)
++{
++    ensureVfsInit();
++    if (!gFrpc.roCount) (void)loadSensorPack(true);
++    return flisReadCb(nullptr, path, out_buf, out_len);
++}
++
++extern "C" int sheng_sns_host_write(const char *path, const uint8_t *buf, uint32_t len)
++{
++    return flisWriteCb(nullptr, path, 0u, buf, len);
++}
++
++extern "C" void sheng_sns_host_free(uint8_t *buf)
++{
++    flisFreeCb(nullptr, buf);
++}
++
++extern "C" void sheng_fastrpc_start(void)
++{
++    if (gFrpc.started) return;
++    ensureVfsInit();
++    gFrpc.rxLock = IOLockAlloc();
++    if (!gFrpc.vfsLock || !gFrpc.rxLock) return;
++    gFrpc.started = true;
++    /* Register before ADSP boots so we never miss its initial GLINK OPEN; fastrpcThread still
++     * refuses to transmit any message until <4 GiB DMA and SMMU compute-cb@3 setup succeed. */
++    static const ShengAdspClient client = { onState, onRx };
++    gFrpc.ch = sheng_adsp_channel("fastrpcglink-apps-dsp", kFrpcRxMax, 4u, 0, &client, nullptr);
++    thread_t th = THREAD_NULL;
++    if (kernel_thread_start(fastrpcThread, nullptr, &th) == KERN_SUCCESS) {
++        thread_deallocate(th);
++    }
++}
+--- /dev/null
++++ b/package/sensors/IcelandSensorsVfs.h
+@@ -0,0 +1,445 @@
++/* SPDX-License-Identifier: BSD-2-Clause-Patent */
++/* Freestanding C11 virtual filesystem for OPD2513 (SM8850P) ADSP sensor_pd (shared by
++ * TFTP-over-QRTR and FastRPC apps_std). Files come from the machine-local SSCPACK1
++ * sensor registry pack staged in the boot add-on (IcelandFastRpc.cpp); this header only
++ * provides lookup/path-normalization and a bounded in-memory RW overlay. No SM8550
++ * registry or hard-coded soc0 values are embedded. */
++#ifndef ICELAND_SENSORS_VFS_H
++#define ICELAND_SENSORS_VFS_H
++
++#include <stdint.h>
++#include <stddef.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++#if defined(__APPLE__) && defined(XNU_TARGET_OS_OSX)
++#define SHENG_VFS_DC __attribute__((section("__DATA,__firmware")))
++#elif defined(__APPLE__)
++#define SHENG_VFS_DC __attribute__((section("__DATA_CONST,__const")))
++#else
++#define SHENG_VFS_DC
++#endif
++
++typedef struct {
++    const char *path;     /* normalized relative path, forward slashes, no leading slash */
++    const uint8_t *data;
++    uint32_t size;
++} ShengSensorRegFile;
++
++#define SHENG_SNS_RW_MAX_FILES 512u
++#define SHENG_SNS_RW_MAX_BYTES 32768u
++
++typedef void *(*ShengSnsAllocFn)(void *ctx, size_t n);
++typedef void  (*ShengSnsFreeFn)(void *ctx, void *p);
++
++typedef struct {
++    uint8_t used;
++    char name[128];
++    uint32_t size;
++    uint8_t *data;
++} ShengSnsRwFile;
++
++typedef struct {
++    const ShengSensorRegFile *ro_files;
++    uint32_t ro_count;
++    ShengSnsAllocFn alloc_fn;
++    ShengSnsFreeFn free_fn;
++    void *alloc_ctx;
++    ShengSnsRwFile rw[SHENG_SNS_RW_MAX_FILES];
++} ShengSensorsVfs;
++
++static inline char sheng_sns_lower(char c)
++{
++    return (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c;
++}
++
++static inline int sheng_sns_eq_ci(const char *a, const char *b)
++{
++    if (!a || !b) return 0;
++    while (*a && *b) {
++        if (sheng_sns_lower(*a) != sheng_sns_lower(*b)) return 0;
++        ++a; ++b;
++    }
++    return (*a == 0 && *b == 0);
++}
++
++static inline int sheng_sns_starts_ci(const char *s, const char *pfx)
++{
++    while (*pfx) {
++        if (sheng_sns_lower(*s) != sheng_sns_lower(*pfx)) return 0;
++        ++s; ++pfx;
++    }
++    return 1;
++}
++
++static inline size_t sheng_sns_len(const char *s)
++{
++    size_t n = 0;
++    while (s && s[n]) ++n;
++    return n;
++}
++
++/* Normalizes separators to '/', strips leading slashes, resolves '.' and '..'. */
++static inline void sheng_sns_norm_path(const char *in, char *out, size_t cap)
++{
++    if (!out || cap == 0) return;
++    out[0] = 0;
++    if (!in) return;
++    size_t pos = 0;
++    size_t i = 0;
++    while (in[i] && pos + 2u < cap) {
++        while (in[i] == '/' || in[i] == '\\') ++i;
++        if (!in[i]) break;
++        size_t s = i;
++        while (in[i] && in[i] != '/' && in[i] != '\\') ++i;
++        size_t slen = i - s;
++        if (slen == 1u && in[s] == '.') continue;
++        if (slen == 2u && in[s] == '.' && in[s + 1u] == '.') {
++            if (pos > 0 && out[pos - 1u] == '/') --pos;
++            while (pos > 0 && out[pos - 1u] != '/') --pos;
++            out[pos] = 0;
++            continue;
++        }
++        if (pos > 0 && out[pos - 1u] != '/' && pos + 1u < cap) out[pos++] = '/';
++        for (size_t k = 0; k < slen && pos + 1u < cap; ++k) out[pos++] = in[s + k];
++    }
++    while (pos > 0 && out[pos - 1u] == '/') --pos;
++    out[pos] = 0;
++}
++
++static inline void sheng_sns_vfs_init(ShengSensorsVfs *v, const ShengSensorRegFile *ro_files, uint32_t ro_count,
++                                      ShengSnsAllocFn alloc_fn, ShengSnsFreeFn free_fn, void *alloc_ctx)
++{
++    for (size_t i = 0; i < sizeof(*v); ++i) ((uint8_t *)v)[i] = 0;
++    v->ro_files = ro_files;
++    v->ro_count = ro_count;
++    v->alloc_fn = alloc_fn;
++    v->free_fn = free_fn;
++    v->alloc_ctx = alloc_ctx;
++}
++
++static inline void sheng_sns_vfs_shutdown(ShengSensorsVfs *v)
++{
++    if (!v) return;
++    for (uint32_t i = 0; i < SHENG_SNS_RW_MAX_FILES; ++i) {
++        if (v->rw[i].used && v->rw[i].data && v->free_fn) v->free_fn(v->alloc_ctx, v->rw[i].data);
++        v->rw[i].used = 0;
++        v->rw[i].data = NULL;
++        v->rw[i].size = 0;
++    }
++}
++
++static inline int sheng_sns_lookup_virtual(const char *norm, const char **out_data, uint32_t *out_len)
++{
++    /* Only the generic sns_reg_config template is built in; sensor JSON/registry and
++     * /sys/devices/soc0 values must come from the local SSCPACK1 registry pack. */
++    static const char kSnsRegCfg[] SHENG_VFS_DC =
++        "version=14\n"
++        "file=hw_platform=/sys/devices/soc0/hw_platform\n"
++        "file=platform_subtype=/sys/devices/soc0/platform_subtype\n"
++        "file=platform_subtype_id=/sys/devices/soc0/platform_subtype_id\n"
++        "file=platform_version=/sys/devices/soc0/platform_version\n"
++        "file=soc_id=/sys/devices/soc0/soc_id\n"
++        "file=revision=/sys/devices/soc0/revision\n"
++        "file=output=/mnt/vendor/persist/sensors/registry/registry\n"
++        "property=persist.vendor.sensors.enable.property=/mnt/vendor/persist/sensors/registry/file1\n"
++        "property=persist.vendor.sensors.enable.property1=/mnt/vendor/persist/sensors/registry/file2\n";
++    static const char vp0[] SHENG_VFS_DC = "vendor/etc/sensors/sns_reg_config";
++    if (sheng_sns_eq_ci(norm, vp0)) {
++        if (out_data) *out_data = kSnsRegCfg;
++        if (out_len) *out_len = (uint32_t)(sizeof(kSnsRegCfg) - 1u);
++        return 0;
++    }
++    return -1;
++}
++
++static inline const char *sheng_sns_basename(const char *norm)
++{
++    const char *base = norm;
++    for (const char *p = norm; *p; ++p) if (*p == '/') base = p + 1;
++    return base;
++}
++
++static inline const char *sheng_sns_strip_prefix(const char *norm)
++{
++    static const char p00[] SHENG_VFS_DC = "readonly/vendor/firmware/";
++    static const char p01[] SHENG_VFS_DC = "readonly/firmware/";
++    static const char p02[] SHENG_VFS_DC = "readonly/";
++    static const char p03[] SHENG_VFS_DC = "readwrite/";
++    static const char p04[] SHENG_VFS_DC = "mnt/vendor/persist/sensors/registry/registry/";
++    static const char p05[] SHENG_VFS_DC = "mnt/vendor/persist/sensors/registry/";
++    static const char p06[] SHENG_VFS_DC = "mnt/vendor/persist/sensors/";
++    static const char p07[] SHENG_VFS_DC = "mnt/vendor/persist/";
++    static const char p08[] SHENG_VFS_DC = "persist/sensors/registry/registry/";
++    static const char p09[] SHENG_VFS_DC = "persist/sensors/registry/";
++    static const char p10[] SHENG_VFS_DC = "persist/sensors/";
++    static const char p11[] SHENG_VFS_DC = "persist/";
++    static const char p12[] SHENG_VFS_DC = "odm/etc/sensors/config/";
++    static const char p13[] SHENG_VFS_DC = "vendor/etc/sensors/config/";
++    static const char p14[] SHENG_VFS_DC = "etc/sensors/config/";
++    static const char p15[] SHENG_VFS_DC = "sensors/config/";
++    static const char p16[] SHENG_VFS_DC = "sensors/registry/registry/";
++    static const char p17[] SHENG_VFS_DC = "sensors/registry/";
++    static const char p18[] SHENG_VFS_DC = "sensors/";
++    static const char p19[] SHENG_VFS_DC = "vendor/etc/";
++    static const char p20[] SHENG_VFS_DC = "odm/etc/";
++    static const char *const kPrefixes[] = {
++        p00, p01, p02, p03, p04, p05, p06, p07, p08, p09, p10,
++        p11, p12, p13, p14, p15, p16, p17, p18, p19, p20,
++    };
++    for (size_t i = 0; i < sizeof(kPrefixes) / sizeof(kPrefixes[0]); ++i) {
++        if (sheng_sns_starts_ci(norm, kPrefixes[i])) return norm + sheng_sns_len(kPrefixes[i]);
++    }
++    return norm;
++}
++
++static inline int sheng_sns_is_config_dir(const char *norm)
++{
++    static const char c0[] SHENG_VFS_DC = "odm/etc/sensors/config";
++    static const char c0b[] SHENG_VFS_DC = "odm/etc/sensor/config";
++    static const char c1[] SHENG_VFS_DC = "vendor/etc/sensors/config";
++    static const char c2[] SHENG_VFS_DC = "etc/sensors/config";
++    static const char c3[] SHENG_VFS_DC = "sensors/config";
++    return sheng_sns_eq_ci(norm, c0) || sheng_sns_eq_ci(norm, c0b) ||
++           sheng_sns_eq_ci(norm, c1) ||
++           sheng_sns_eq_ci(norm, c2) ||
++           sheng_sns_eq_ci(norm, c3);
++}
++
++static inline int sheng_sns_is_registry_dir(const char *norm)
++{
++    static const char r0[] SHENG_VFS_DC = "mnt/vendor/persist/sensors/registry/registry";
++    static const char r1[] SHENG_VFS_DC = "persist/sensors/registry/registry";
++    static const char r2[] SHENG_VFS_DC = "sensors/registry/registry";
++    return sheng_sns_eq_ci(norm, r0) ||
++           sheng_sns_eq_ci(norm, r1) ||
++           sheng_sns_eq_ci(norm, r2);
++}
++
++static inline int sheng_sns_match_ro(const ShengSensorsVfs *v, const char *norm, const ShengSensorRegFile **out_f)
++{
++    if (!v || !v->ro_files || !norm[0]) return -1;
++    const char *stripped = sheng_sns_strip_prefix(norm);
++    const char *base = sheng_sns_basename(norm);
++    /* 1. exact normalized path match */
++    for (uint32_t i = 0; i < v->ro_count; ++i) {
++        if (sheng_sns_eq_ci(v->ro_files[i].path, norm)) {
++            if (out_f) *out_f = &v->ro_files[i];
++            return 0;
++        }
++    }
++    /* 2. stripped relative path match */
++    if (stripped != norm && stripped[0]) {
++        for (uint32_t i = 0; i < v->ro_count; ++i) {
++            const char *rstrip = sheng_sns_strip_prefix(v->ro_files[i].path);
++            if (sheng_sns_eq_ci(v->ro_files[i].path, stripped) || sheng_sns_eq_ci(rstrip, stripped)) {
++                if (out_f) *out_f = &v->ro_files[i];
++                return 0;
++            }
++        }
++    }
++    /* 3. basename match (for TFTP/registry lookups) */
++    if (base[0]) {
++        for (uint32_t i = 0; i < v->ro_count; ++i) {
++            if (sheng_sns_eq_ci(sheng_sns_basename(v->ro_files[i].path), base)) {
++                if (out_f) *out_f = &v->ro_files[i];
++                return 0;
++            }
++        }
++    }
++    return -1;
++}
++
++static inline int sheng_sns_match_rw(const ShengSensorsVfs *v, const char *norm)
++{
++    const char *base = sheng_sns_basename(norm);
++    if (!base[0]) return -1;
++    for (uint32_t i = 0; i < SHENG_SNS_RW_MAX_FILES; ++i) {
++        if (v->rw[i].used && (sheng_sns_eq_ci(v->rw[i].name, base) || sheng_sns_eq_ci(v->rw[i].name, norm))) {
++            return (int)i;
++        }
++    }
++    return -1;
++}
++
++static inline int sheng_sns_vfs_read(const ShengSensorsVfs *v, const char *req_path, uint8_t **out_buf, uint32_t *out_len)
++{
++    if (!v || !v->alloc_fn || !req_path || !req_path[0]) return -1;
++    char norm[256];
++    sheng_sns_norm_path(req_path, norm, sizeof(norm));
++    if (!norm[0]) return -1;
++
++    const int rw_idx = sheng_sns_match_rw(v, norm);
++    if (rw_idx >= 0) {
++        const uint32_t sz = v->rw[rw_idx].size;
++        uint8_t *buf = (uint8_t *)v->alloc_fn(v->alloc_ctx, sz ? sz : 1u);
++        if (!buf) return -1;
++        for (uint32_t i = 0; i < sz; ++i) buf[i] = v->rw[rw_idx].data[i];
++        *out_buf = buf; *out_len = sz;
++        return 0;
++    }
++
++    const ShengSensorRegFile *rf = NULL;
++    if (sheng_sns_match_ro(v, norm, &rf) == 0 && rf) {
++        uint8_t *buf = (uint8_t *)v->alloc_fn(v->alloc_ctx, rf->size ? rf->size : 1u);
++        if (!buf) return -1;
++        for (uint32_t i = 0; i < rf->size; ++i) buf[i] = rf->data[i];
++        *out_buf = buf; *out_len = rf->size;
++        return 0;
++    }
++
++    const char *vdata = NULL;
++    uint32_t vlen = 0;
++    if (sheng_sns_lookup_virtual(norm, &vdata, &vlen) == 0) {
++        uint8_t *buf = (uint8_t *)v->alloc_fn(v->alloc_ctx, vlen ? vlen : 1u);
++        if (!buf) return -1;
++        for (uint32_t i = 0; i < vlen; ++i) buf[i] = (uint8_t)vdata[i];
++        *out_buf = buf; *out_len = vlen;
++        return 0;
++    }
++    return -1;
++}
++
++static inline int sheng_sns_vfs_write_at(ShengSensorsVfs *v, const char *req_path, uint32_t offset,
++                                         const uint8_t *data, uint32_t len)
++{
++    if (!v || !v->alloc_fn || !req_path || !req_path[0]) return -1;
++    if (offset > SHENG_SNS_RW_MAX_BYTES || len > SHENG_SNS_RW_MAX_BYTES - offset) return -1;
++    char norm[256];
++    sheng_sns_norm_path(req_path, norm, sizeof(norm));
++    const char *base = sheng_sns_basename(norm);
++    if (!base[0]) return -1;
++
++    int slot = sheng_sns_match_rw(v, norm);
++    if (slot < 0) {
++        for (uint32_t i = 0; i < SHENG_SNS_RW_MAX_FILES; ++i) {
++            if (!v->rw[i].used) { slot = (int)i; break; }
++        }
++    }
++    if (slot < 0) return -1;
++
++    const uint32_t old_sz = (v->rw[slot].used && v->rw[slot].data) ? v->rw[slot].size : 0u;
++    const uint32_t end_sz = offset + len;
++    const uint32_t new_sz = (offset == 0u && len == 0u) ? 0u : (end_sz > old_sz ? end_sz : old_sz);
++    uint8_t *copy = (uint8_t *)v->alloc_fn(v->alloc_ctx, new_sz ? new_sz : 1u);
++    if (!copy) return -1;
++    for (uint32_t i = 0; i < new_sz; ++i) copy[i] = 0;
++    if (offset > 0u && v->rw[slot].data) {
++        const uint32_t keep = (old_sz < new_sz) ? old_sz : new_sz;
++        for (uint32_t i = 0; i < keep; ++i) copy[i] = v->rw[slot].data[i];
++    }
++    for (uint32_t i = 0; i < len; ++i) copy[offset + i] = data ? data[i] : 0;
++
++    if (v->rw[slot].data && v->free_fn) v->free_fn(v->alloc_ctx, v->rw[slot].data);
++    v->rw[slot].data = copy;
++    v->rw[slot].size = new_sz;
++    v->rw[slot].used = 1u;
++    size_t n = 0;
++    while (base[n] && n + 1u < sizeof(v->rw[slot].name)) { v->rw[slot].name[n] = base[n]; ++n; }
++    v->rw[slot].name[n] = 0;
++    return 0;
++}
++
++static inline int sheng_sns_vfs_write(ShengSensorsVfs *v, const char *req_path, const uint8_t *data, uint32_t len)
++{
++    return sheng_sns_vfs_write_at(v, req_path, 0u, data, len);
++}
++
++static inline int sheng_sns_vfs_stat(const ShengSensorsVfs *v, const char *req_path, int *out_is_dir, uint64_t *out_size)
++{
++    if (!v || !req_path || !req_path[0]) return -1;
++    char norm[256];
++    sheng_sns_norm_path(req_path, norm, sizeof(norm));
++    if (!norm[0]) return -1;
++
++    if (sheng_sns_is_config_dir(norm) || sheng_sns_is_registry_dir(norm)) {
++        if (out_is_dir) *out_is_dir = 1;
++        if (out_size) *out_size = 0;
++        return 0;
++    }
++    const int rw_idx = sheng_sns_match_rw(v, norm);
++    if (rw_idx >= 0) {
++        if (out_is_dir) *out_is_dir = 0;
++        if (out_size) *out_size = v->rw[rw_idx].size;
++        return 0;
++    }
++    const ShengSensorRegFile *rf = NULL;
++    if (sheng_sns_match_ro(v, norm, &rf) == 0 && rf) {
++        if (out_is_dir) *out_is_dir = 0;
++        if (out_size) *out_size = rf->size;
++        return 0;
++    }
++    uint32_t vlen = 0;
++    if (sheng_sns_lookup_virtual(norm, NULL, &vlen) == 0) {
++        if (out_is_dir) *out_is_dir = 0;
++        if (out_size) *out_size = vlen;
++        return 0;
++    }
++    return -1;
++}
++
++static inline int sheng_sns_vfs_list_dir(const ShengSensorsVfs *v, const char *req_path, uint8_t **out_names, uint32_t *out_len)
++{
++    if (!v || !v->alloc_fn || !req_path || !req_path[0]) return -1;
++    char norm[256];
++    sheng_sns_norm_path(req_path, norm, sizeof(norm));
++    const int want_cfg = sheng_sns_is_config_dir(norm);
++    const int want_reg = sheng_sns_is_registry_dir(norm);
++    if (!want_cfg && !want_reg) return -1;
++
++    const uint32_t cap = 32768u;
++    uint8_t *buf = (uint8_t *)v->alloc_fn(v->alloc_ctx, cap);
++    if (!buf) return -1;
++    uint32_t pos = 0;
++
++    if (want_cfg && v->ro_files) {
++        for (uint32_t i = 0; i < v->ro_count; ++i) {
++            const char *p = v->ro_files[i].path;
++            if (!(sheng_sns_starts_ci(p, "vendor/etc/sensors/config/") ||
++                  sheng_sns_starts_ci(p, "odm/etc/sensors/config/") ||
++                  sheng_sns_starts_ci(p, "odm/etc/sensor/config/") ||
++                  sheng_sns_starts_ci(p, "config/"))) continue;
++            const char *name = sheng_sns_basename(v->ro_files[i].path);
++            const size_t n = sheng_sns_len(name);
++            if (n > 0 && pos + n + 1u <= cap) {
++                for (size_t k = 0; k < n; ++k) buf[pos++] = (uint8_t)name[k];
++                buf[pos++] = 0;
++            }
++        }
++    }
++    if (want_reg) {
++        if (v->ro_files) {
++            for (uint32_t i = 0; i < v->ro_count; ++i) {
++                const char *p = v->ro_files[i].path;
++                if (!(sheng_sns_starts_ci(p, "mnt/vendor/persist/sensors/registry/") ||
++                      sheng_sns_starts_ci(p, "persist/sensors/registry/") ||
++                      sheng_sns_starts_ci(p, "registry/"))) continue;
++                const char *name = sheng_sns_basename(v->ro_files[i].path);
++                const size_t n = sheng_sns_len(name);
++                if (n > 0 && pos + n + 1u <= cap) {
++                    for (size_t k = 0; k < n; ++k) buf[pos++] = (uint8_t)name[k];
++                    buf[pos++] = 0;
++                }
++            }
++        }
++        for (uint32_t i = 0; i < SHENG_SNS_RW_MAX_FILES; ++i) {
++            if (!v->rw[i].used) continue;
++            const size_t n = sheng_sns_len(v->rw[i].name);
++            if (n > 0 && pos + n + 1u <= cap) {
++                for (size_t k = 0; k < n; ++k) buf[pos++] = (uint8_t)v->rw[i].name[k];
++                buf[pos++] = 0;
++            }
++        }
++    }
++
++    *out_names = buf;
++    *out_len = pos;
++    return 0;
++}
++
++#ifdef __cplusplus
++}
++#endif
++#endif /* ICELAND_SENSORS_VFS_H */
+--- /dev/null
++++ b/scripts/stage-sensor-registry.py
+@@ -0,0 +1,71 @@
++#!/usr/bin/env python3
++# SPDX-License-Identifier: BSD-2-Clause-Patent
++"""Stage the machine-local OPD2513 SSCPACK1 sensor registry into the boot add-on (Phase M5).
++
++Called by build-boot-runtime.py via [payload.runtime].firmware_tools <output-dir>.
++Reads inputs/sensors/registry.pack (or ICELAND_SENSOR_REGISTRY_PACK), validates the
++SSCPACK1 header, and stages it as firmware/sensors/registry.pack. Never commits the pack.
++"""
++import hashlib
++import json
++import os
++import struct
++import sys
++from pathlib import Path
++
++MAX_PACK = 4 << 20
++
++
++def fail(message):
++    raise SystemExit("stage-sensor-registry: " + message)
++
++
++def find_workspace_root():
++    for parent in Path(__file__).resolve().parents:
++        if (parent / "repos-m5.env").is_file() or (parent / "inputs" / "sensors").is_dir():
++            return parent
++    raise SystemExit("stage-sensor-registry: cannot locate workspace root")
++
++
++def main():
++    if len(sys.argv) != 2:
++        fail("usage: stage-sensor-registry.py <output-dir>")
++    out = Path(sys.argv[1]).resolve()
++    ws = find_workspace_root()
++    env_path = os.environ.get("ICELAND_SENSOR_REGISTRY_PACK")
++    candidates = [Path(env_path).expanduser()] if env_path else [
++        ws / "inputs" / "sensors" / "registry.pack",
++        ws / "local" / "sensors" / "registry.pack",
++    ]
++    source = next((p for p in candidates if p.is_file()), None)
++    if source is None:
++        fail("missing sensor registry pack; run ./scripts/extract-opd2513-sensor-registry.sh "
++             "from an adb-rooted OPD2513 (machine-local, never commit), expected %s" % candidates[0])
++    data = source.read_bytes()
++    if len(data) < 32 or len(data) > MAX_PACK or data[:8] != b"SSCPACK1":
++        fail(f"{source} is not a valid <=4MiB SSCPACK1 pack")
++    count, names, total, total_ok, reserved = struct.unpack_from("<IIQII", data, 8)
++    if (total != len(data) or names > 0x100000 or count == 0 or count > 8192 or reserved != 0 or
++            32 + count * 24 + names > len(data)):
++        fail(f"{source}: corrupt SSCPACK1 header (entries={count} names={names} total={total} len={len(data)})")
++    digest = hashlib.sha256(data).hexdigest()
++    dest = out / "firmware" / "sensors"
++    dest.mkdir(parents=True, exist_ok=True)
++    (dest / "registry.pack").write_bytes(data)
++    os.chmod(dest / "registry.pack", 0o600)
++    report = {
++        "component": "sensor-registry",
++        "source": str(source),
++        "firmware_prefix": "firmware",
++        "directory": "firmware",
++        "install_path": "/private/var/ngpu/firmware/sensors/registry.pack",
++        "entries": count,
++        "files": [{"name": "sensors/registry.pack", "bytes": len(data), "sha256": digest}],
++    }
++    (out / "report.json").write_text(json.dumps(report, indent=2) + "\n")
++    print("stage-sensor-registry: staged sensors/registry.pack (%d bytes, sha256 %s)" %
++          (len(data), digest[:16]))
++
++
++if __name__ == "__main__":
++    main()
+--- /dev/null
++++ b/scripts/stage-m5-userland.py
+@@ -0,0 +1,62 @@
++#!/usr/bin/env python3
++# SPDX-License-Identifier: BSD-2-Clause-Patent
++"""Stage Phase M5 UX userland into the boot add-on (firmware/ux/).
++
++Called by build-boot-runtime.py via [payload.runtime].firmware_tools. It runs
++scripts/build-m5-userland.sh (source build of ErhaiStatus @ pinned commit plus
++iceland-rotated, both 4 KiB ad-hoc signed), verifies their 40-hex CDHashes,
++and copies the install tree under out/firmware/ux. build-boot-runtime.py then
++merges firmware/ into the Data add-on and addon_hashes() automatically appends
++both CDHashes to owner-trust.bundle / kernel.macho.trustcache.
++"""
++import json
++import re
++import subprocess
++import sys
++from pathlib import Path
++
++CDHASH_RE = re.compile(r"^[0-9a-f]{40}$")
++
++
++def find_workspace_root():
++    for parent in Path(__file__).resolve().parents:
++        if (parent / "repos-m5.env").is_file() and (parent / "scripts/build-m5-userland.sh").is_file():
++            return parent
++    raise SystemExit("stage-m5-userland: cannot locate workspace root")
++
++
++def main():
++    if len(sys.argv) != 2:
++        raise SystemExit("usage: stage-m5-userland.py <output-dir>")
++    out = Path(sys.argv[1]).resolve()
++    ws = find_workspace_root()
++    subprocess.run(["bash", str(ws / "scripts/build-m5-userland.sh")], check=True)
++    manifest_path = ws / "build/m5-userland/m5-userland-manifest.json"
++    manifest = json.loads(manifest_path.read_text())
++    cdhashes = manifest.get("cdhashes", [])
++    if len(cdhashes) < 2 or any(not CDHASH_RE.fullmatch(h) for h in cdhashes):
++        raise SystemExit("stage-m5-userland: expected >=2 40-hex CDHashes, got %r" % (cdhashes,))
++    tree = out / "firmware/ux"
++    subprocess.run([sys.executable, str(ws / "scripts/m5-ux-tree.py"),
++                    "--dest", str(tree)], check=True)
++    report = {
++        "component": "m5-userland",
++        "firmware_prefix": "firmware",
++        "directory": "firmware",
++        "install_prefix": "/private/var/ngpu/firmware/ux",
++        "erhaistatus_commit": manifest["erhaistatus"]["commit"],
++        "pagesize": 4096,
++        "cdhashes": cdhashes,
++        "products": [
++            {"name": p["name"], "path": p["path"],
++             "cdhashes": [f["cdhash"] for f in p["files"]]}
++            for p in manifest["products"]
++        ],
++    }
++    (out / "report.json").write_text(json.dumps(report, indent=2) + "\n")
++    print("stage-m5-userland: staged firmware/ux with %d 4 KiB-signed CDHashes for owner trust"
++          % len(cdhashes))
++
++
++if __name__ == "__main__":
++    main()

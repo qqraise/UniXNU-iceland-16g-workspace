@@ -125,3 +125,15 @@ brew install python llvm lld cmake ninja dtc mtools
 - **主动手写笔**：`IcelandNvtProtocol` 读取 80 字节报告并解析 NT36536 笔块（压感/倾斜/双键/悬停，`icepen=1`，`icepen_palm=1` 300 ms 防误触）；`ShengHidInput/NativeHidInput.cpp` 新增 Digitizer/Pen (0x0D/0x02) 9 字节 HID 设备（`Iceland Stylus`）。
 - **UFS 4.1 高阶**：新增 XNU 补丁 `patches/m4/iceland-ufs-advanced.patch` 实现 `native-ufs-wb=1` WriteBooster 查询/SET FLAG、`iceufs_trim=1` SCSI UNMAP（`IcelandUfsWindow::doUnmap` 转发并发布 `IOStorageFeatures/Unmap`）、`iceufs_reset=1` 分级恢复（UTRLCLR/TUR → HCE+DME_LINKSTARTUP）、`iceufs_q31=1` 31-tag 批量队列（唯一 Task Tag 0..30、868 扇区分波、4 MiB 32-bit DMA arena + D-cache 清洗，失败回退 128 KiB 顺序路径）。
 - **验证**：`./scripts/apply-m4-fixes.sh` 幂等，`check-m4-config.py` PASS（102 项，系统 `/usr/bin/python3` 兼容），`./scripts/build-opensource.sh` 退出码 0（内核 sha256 `e8ebb241...`，PAC/undef 全绿），`./scripts/build-camera-userland.sh --addon/--merge-runtime` 产出签名应用与合并后的 addon/owner trust，`check-publishable.sh --all` 通过。Gate 5 真机验收按 runbook 执行。
+
+---
+
+## Phase M5：ErhaiStatus、QSH 传感器/ALS、自动旋屏与续航打磨
+
+详见 [`docs/phase-m5-notes.md`](docs/phase-m5-notes.md) 与 [`docs/phase-m5-gate6-runbook.md`](docs/phase-m5-gate6-runbook.md)：
+
+- **ErhaiStatus 与遥测**：新增 [`configs/erhaistatus-iceland.json5`](configs/erhaistatus-iceland.json5)、[`scripts/stage-m5-ux.sh`](scripts/stage-m5-ux.sh) 与 pinned [`repos-m5.env`](repos-m5.env)（`ErhaiStatus@07e3f6b65348` 源码构建，4 KiB 签名并纳入 Owner TrustCache）；`IcelandTelemetry` 发布 CPU 簇频率/上限/温度、GPU 频率/上限/温度、机身温度、SuperVOOC 功率与 `PowerTelemetryData`/`AdapterDetails Description`，`IcelandBootMailbox` 提供 `have-android`/`request-next`/`pending-next` 一键重启回 Android Slot B。
+- **80% 充电上限**：`IcelandBatteryProbe` 新增 `gChargeLimitPct`（0 关闭，55..100 有效，boot-arg `charge-limit=`）、2% 滞回保持与 `ChargeLimit`/`BaldurHoldCharge` 属性；`IcelandSuperVooc` 在上限处 taper/退出电荷泵；ErhaiStatus `iokit-level` 开关写 `charge-limit-request`/`charge-limit-percent`。
+- **QSH 传感器/ALS 与方向**：`build_sensors.py` 编入 QcomQrtr/ShengQrtr/ShengAls/ShengTftp/ShengFastRpc/ShengAlsHidService（26C5035r ABI fixture）与 `IcelandOrientation.c`；`als=2` 默认开启，ALS HID 增加 juniorWee 风格 `als-calm` 防抖（默认 40%，1500/3000 ms）；ADSP 启动前调用 `sheng_qrtr_start`，`IcelandHidProbe` 启动 `ShengAlsHidService`，`IcelandBacklight` 联动 ALS 显示/手动通知；`IcelandOrientation` 以独立 QRTR port 0x4002 请求 25 Hz 加速度计并运行 250 ms 保持整数方向状态机。
+- **自动旋屏与触控旋转**：新增 [`tools/iceland-rotated/`](tools/iceland-rotated)（MonitorPanel `MPDisplay -setOrientation:` + `CGDisplayRotation` 回读、`iceland-rotate=0..3` 默认 3、锁定读取 `org.iceland.rotated/Locked`）；`IcelandTouchProbe` 增加 90/180/270 手指与笔坐标旋转，`ShengHidInput/NativeHidInput.cpp` 在竖屏时交换 HID X/Y 量程（30480/20320 ↔ 20320/30480）。
+- **验证**：`apply-m5-fixes.sh` 幂等应用 4 份补丁并复制 ABI fixture；`check-m5-config.py`、`check-pac.py`（含 326 槽 `IOHIDEventService` vtable）、`check-undef.py`、`build-opensource.sh` 与 `check-publishable.sh --all` 全绿；Gate 6 真机验收（ErhaiStatus/自动旋屏/ALS/80% 充电/休眠/4h 稳定性/Android 回切）按 runbook 执行。

@@ -348,6 +348,22 @@ def check_compiled_vtables(device, out_dir, suffix):
     else:
         print(f'INFO: hid-device-{suffix}.json absent; NativeHidInput vtable check skipped')
 
+    # ShengAlsHidService / IOHIDEventService (Phase M5 native ALS service)
+    if fixture('hid-event-service').is_file():
+        data, slots = load_abi(device, f'hid-event-service-{suffix}.json')
+        als_obj = nld / 'sensors/ShengAlsHidService.o'
+        if not als_obj.is_file():
+            die(f'ShengAlsHidService: compiled object missing: {als_obj}')
+        raw = als_obj.read_bytes()
+        found = object_symbols(raw)
+        vtables = [n for n, _, k in found if n.startswith('__ZTV') and k != 1 and '9MetaClassE' not in n]
+        if not vtables:
+            die('ShengAlsHidService: no IOHIDEventService vtable found')
+        for vt_name in vtables:
+            total += check_vtable_object(als_obj, vt_name, slots, 'ShengAlsHidService')
+    else:
+        print(f'INFO: hid-event-service-{suffix}.json absent; ShengAlsHidService vtable check skipped')
+
     # QcomDwc3Xdci / AppleUSBXDCI + QcomDwc3Xhci / AppleUSBXHCI
     if fixture('usb-xdci').is_file() and fixture('usb-xhci').is_file():
         data, slots = load_abi(device, f'usb-xdci-{suffix}.json')

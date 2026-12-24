@@ -1,0 +1,33 @@
+--- a/NativeHidInput.cpp
++++ b/NativeHidInput.cpp
+@@ -34,6 +34,7 @@
+ // Optional touch digitizer fed by the board touch probe (kits/sheng/TouchProbe.cpp): finger set published with a seqlock.
+ extern "C" {
+ extern volatile uint32_t native_touch_seq, native_touch_count, native_touch_hid_reports;
++extern volatile uint32_t native_touch_rotated;
+ extern volatile int native_touch_xs[12], native_touch_ys[12], native_touch_ids[12];
+ }
+ // Phase M4: stylus sample published by the board touch driver (seqlock).
+@@ -355,9 +356,13 @@
+         unsigned count=native_touch_count;if(count>inputSlots)count=inputSlots;
+         int ids[inputSlots],xs[inputSlots],ys[inputSlots];
+         for(unsigned i=0;i<count;++i){ids[i]=native_touch_ids[i];xs[i]=native_touch_xs[i];ys[i]=native_touch_ys[i];}
++        // Phase M5: rotation flag is published in the same seqlock critical section as xs/ys.
++        const uint32_t rotated=__atomic_load_n(&native_touch_rotated,__ATOMIC_ACQUIRE)?1u:0u;
+         __asm__ volatile("dmb ish":::"memory");
+         if(native_touch_seq!=before)return;      // torn read: retry on next notify or tick
+         // Sizes follow the axis maxima of the touch core: 30480 long, 20320 short, mapped to the same 0..32767 range.
++        // Phase M5: the board rotation hook swaps the maxima at 90/270 degrees.
++        const unsigned maxX=rotated?20320u:30480u, maxY=rotated?30480u:20320u;
+         unsigned char report[1+TOUCH_FINGERS*6+1]={3};
+         unsigned slot=0;
+         int nextIds[TOUCH_FINGERS],nextX[TOUCH_FINGERS],nextY[TOUCH_FINGERS];
+@@ -387,7 +392,7 @@
+                 for(unsigned j=0;j<TOUCH_FINGERS && !previouslyDown;++j)
+                     previouslyDown=self->prevIds[j]>=0 && (ids[i]&0xff)==(self->prevIds[j]&0xff);
+                 if(previouslyDown!=(pass==0))continue;
+-                unsigned x=transformCoordinate(xs[i],30480),y=transformCoordinate(ys[i],20320);
++                unsigned x=transformCoordinate(xs[i],maxX),y=transformCoordinate(ys[i],maxY);
+                 unsigned char *f=report+1+slot*6;
+                 f[0]=3;f[1]=(unsigned char)(ids[i]&0xff);f[2]=(unsigned char)x;f[3]=(unsigned char)(x>>8);f[4]=(unsigned char)y;f[5]=(unsigned char)(y>>8);
+                 nextIds[downCount]=ids[i];nextX[downCount]=(int)x;nextY[downCount]=(int)y;

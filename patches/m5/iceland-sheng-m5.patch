@@ -1,0 +1,155 @@
+--- a/package/ShengQrtr.c
++++ b/package/ShengQrtr.c
+@@ -33,6 +33,7 @@
+ };
+ 
+ extern void sheng_als_attach(void) __attribute__((weak_import));
++extern void iceland_orientation_attach(void) __attribute__((weak_import));
+ extern int sheng_als_enabled(void) __attribute__((weak_import));
+ extern void sheng_tftp_attach(void) __attribute__((weak_import));
+ extern void sheng_fastrpc_start(void) __attribute__((weak_import));
+@@ -144,9 +145,31 @@
+     return 0;
+ }
+ 
++#define SHENG_QRTR_MAX_SERVICE_HOOKS 4u
++static QcomQrtrServiceEvent gServiceHooks[SHENG_QRTR_MAX_SERVICE_HOOKS];
++static void *gServiceHookContexts[SHENG_QRTR_MAX_SERVICE_HOOKS];
++static unsigned gServiceHookCount;
++
++static void sheng_qrtr_service_dispatch(void *context, QcomQrtr *q, uint32_t service, uint32_t instance,
++                                        uint32_t node, uint32_t port, int added)
++{
++    (void)context;
++    for (unsigned i = 0; i < gServiceHookCount; ++i) {
++        if (gServiceHooks[i]) gServiceHooks[i](gServiceHookContexts[i], q, service, instance, node, port, added);
++    }
++}
++
+ void sheng_qrtr_set_service_hook(QcomQrtrServiceEvent hook, void *context)
+ {
+-    qcom_qrtr_set_service_hook(&gQrtr, hook, context);
++    if (!hook) return;
++    for (unsigned i = 0; i < gServiceHookCount; ++i) {
++        if (gServiceHooks[i] == hook) { gServiceHookContexts[i] = context; return; }
++    }
++    if (gServiceHookCount == SHENG_QRTR_MAX_SERVICE_HOOKS) return;
++    gServiceHooks[gServiceHookCount] = hook;
++    gServiceHookContexts[gServiceHookCount] = context;
++    gServiceHookCount++;
++    qcom_qrtr_set_service_hook(&gQrtr, sheng_qrtr_service_dispatch, NULL);
+ }
+ 
+ void sheng_qrtr_set_data_hook(QcomQrtrReceive hook, void *context)
+@@ -168,9 +191,11 @@
+ {
+     static const ShengAdspClient client = {linkState, linkReceive};
+     __atomic_store_n(&gServlocAns, 0u, __ATOMIC_RELEASE);
++    gServiceHookCount = 0;
+     qcom_qrtr_init(&gQrtr, kLocalNode, send, NULL);
+     qcom_qrtr_add_service(&gQrtr, QCOM_SERVLOC_SERVICE, QCOM_SERVLOC_INSTANCE, kLocatorPort, locator, NULL);
+     if (&sheng_als_attach) sheng_als_attach();
++    if (&iceland_orientation_attach) iceland_orientation_attach();
+     if (&sheng_als_enabled && sheng_als_enabled()) {
+         if (&sheng_tftp_attach) sheng_tftp_attach();
+         if (&sheng_fastrpc_start) sheng_fastrpc_start();
+--- a/package/ShengAlsHidService.cpp
++++ b/package/ShengAlsHidService.cpp
+@@ -23,8 +23,56 @@
+ // [4] report_interval_sets, [5] last_lux, [6] report_interval_us, [7] reserved
+ extern "C" {
+ volatile int32_t native_als_hid_stats[8];
++int PE_parse_boot_argn(const char *arg_string, void *arg_ptr, int max_arg) __attribute__((weak_import));
+ }
+ 
++namespace {
++// juniorWee/BaldurLight-style calm + teller: macOS fades to every reported lux,
++// so only report a value that clearly moved and stayed there. als-calm=<percent>
++// (default 40, 0 reports every value, clamped to 90).
++struct AlsCalm {
++    uint32_t lux = 0;
++    uint64_t since = 0, first = 0;
++    bool any = false, brighter = false;
++    void forget() { any = false; }
++    uint32_t step(uint32_t nowLux, uint64_t ms, uint32_t percent) {
++        if (!any || !percent) { any = true; since = first = 0; return lux = nowLux; }
++        const uint32_t room = (uint32_t)((uint64_t)lux * percent / 100u) + 3u;
++        const bool isBrighter = nowLux > lux;
++        if ((isBrighter ? nowLux - lux : lux - nowLux) <= room) {
++            since = first = 0;
++        } else {
++            if (!first) first = ms ? ms : 1;
++            if (!since || isBrighter != brighter) {
++                since = ms ? ms : 1;
++                brighter = isBrighter;
++            } else if (ms - since >= (brighter ? 1500u : 3000u)) {
++                lux = nowLux;
++                since = first = 0;
++            }
++        }
++        return lux;
++    }
++};
++struct AlsTeller {
++    uint32_t told = 0;
++    uint64_t at = 0;
++    bool any = false;
++    void forget() { any = false; }
++    bool due(uint32_t lux, uint64_t ms) {
++        const uint64_t passed = ms > at ? ms - at : 0;
++        if (any && passed < (lux == told ? 2000u : 100u)) return false;
++        told = lux;
++        at = ms;
++        any = true;
++        return true;
++    }
++};
++AlsCalm gCalm;
++AlsTeller gTeller;
++uint32_t gCalmPercent = 40u;
++}
++
+ class ShengAlsHidService;
+ static ShengAlsHidService *volatile gAlsHidService = nullptr;
+ 
+@@ -82,8 +130,10 @@
+         IOLockUnlock(stateLock);
+         if (!valid) return;
+ 
+-        const uint32_t lux = sheng_als_mlux_to_lux(mlux);
+         const uint64_t ms = nowMs();
++        const uint32_t rawLux = sheng_als_mlux_to_lux(mlux);
++        const uint32_t lux = gCalm.step(rawLux, ms, gCalmPercent);
++        if (!gTeller.due(lux, ms)) return;
+         bool emit = false;
+         IOLockLock(stateLock);
+         lastLux = lux;
+@@ -123,11 +173,18 @@
+         }
+ 
+         transportStr = OSString::withCString("ADSP");
+-        manufacturerStr = OSString::withCString("Xiaomi");
++        manufacturerStr = OSString::withCString("OnePlus");
+         productStr = OSString::withCString("als");
+         if (!transportStr || !manufacturerStr || !productStr) return false;
+ 
+         sheng_als_hid_filter_init(&filter, SHENG_ALS_HID_DEFAULT_INTERVAL_US);
++        gCalm.forget();
++        gTeller.forget();
++        gCalmPercent = 40u;
++        if (&PE_parse_boot_argn) {
++            uint32_t calm = 40u;
++            if (PE_parse_boot_argn("als-calm", &calm, (int)sizeof calm)) gCalmPercent = calm <= 90u ? calm : 90u;
++        }
+ 
+         setProperty("Built-In", true);
+         setProperty("HIDServiceSupport", true);
+@@ -143,6 +200,8 @@
+     }
+ 
+     void handleStop(IOService *provider) override {
++        gCalm.forget();
++        gTeller.forget();
+         ShengAlsHidService *expected = this;
+         (void)__atomic_compare_exchange_n(&gAlsHidService, &expected, nullptr, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
+         native_als_hid_stats[0] = 0;

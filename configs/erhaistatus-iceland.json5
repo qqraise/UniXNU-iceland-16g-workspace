@@ -1,0 +1,72 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// ErhaiStatus device profile for OnePlus Pad 3 Pro (OPD2513 / SM8850P, macOS 27.3 26C5035r)
+// running the UniXNU-iceland workspace. Installed to
+// /Library/Application Support/ErhaiStatus/profile.json5 by scripts/stage-m5-ux.sh.
+// All readings come from IcelandTelemetry (package/power/IcelandTelemetry.cpp);
+// the rotation lock is read by tools/iceland-rotated from org.iceland.rotated.
+// Orientation: tools/iceland-rotated reads orientation-edge / orientation-seq from
+// IcelandTelemetry and writes touch-rotation (0/90/180/270) back to it.
+{
+  schema: 1,
+  device: { symbol: "ipad.landscape" },
+  platform: {
+    github: "UniXNU/UniXNU",
+    directory: "/Library/Application Support/iceland-macos",
+    manages_app: true,
+  },
+  hardware: {
+    // Telemetry publishes cpu0=6x Oryon M (domain 0) and cpu1=2x Oryon P (domain 1);
+    // ErhaiStatus orders clusters by cluster_max_freq (fastest first).
+    cluster_names: { en: ["2P Performance", "6M Efficiency"], "zh-Hans": ["2P 性能", "6M 能效"] },
+    cluster_freq: { iokit: "IcelandTelemetry", key: "cpu{i}-current-mhz" },
+    cluster_max_freq: { iokit: "IcelandTelemetry", key: "cpu{i}-max-mhz" },
+    cluster_limit_freq: { iokit: "IcelandTelemetry", key: "cpu{i}-limit-mhz" },
+    cpu_temp: { iokit: "IcelandTelemetry", key: "cpu-temp-deci-c", scale: 0.1 },
+    cpu_speed_limit: { iokit: "IcelandTelemetry", key: "cpu-speed-limit-pct" },
+    gpu_name: "Adreno 840",
+    gpu_max_freq: { iokit: "IcelandTelemetry", key: "gpu-max-mhz" },
+    gpu_limit_freq: { iokit: "IcelandTelemetry", key: "gpu-limit-mhz" },
+    gpu_temp: { iokit: "IcelandTelemetry", key: "gpu-temp-deci-c", scale: 0.1 },
+    skin_temp: { iokit: "IcelandTelemetry", key: "skin-temp-mc", scale: 0.001 },
+    brightness: { iokit: "AppleARMBacklight", key: "IODisplayParameters/brightness" },
+    network_classes: { ShengEthernet: "wifi", QcomDwc3Nub: "usb" },
+    fast_charge: "VOOC",
+  },
+  controls: [
+    {
+      id: "auto-rotate",
+      kind: "preference-toggle",
+      label: { en: "Auto-Rotate", "zh-Hans": "自动旋转" },
+      symbol: "rotate.right",
+      domain: "org.iceland.rotated",
+      key: "Locked",
+      invert: true,
+      notify: "org.iceland.rotated.prefs",
+    },
+    {
+      id: "charge-limit",
+      kind: "preference-toggle",
+      label: { en: "Charge Limit 80%", "zh-Hans": "80% 充电上限" },
+      symbol: "battery.75",
+      domain: "org.iceland.power",
+      key: "ChargeLimit80",
+      notify: "org.iceland.power.prefs",
+    },
+  ],
+  boot_switch: {
+    iokit: "IcelandBootMailbox",
+    request: "request-next",
+    pending: "pending-next",
+    cancel_value: "none",
+    targets: [
+      { id: "android", label: { en: "Android (Slot B)", "zh-Hans": "Android（B 槽）" }, present: "have-android", symbol: "power.circle" },
+      { id: "macos", label: "macOS", button: false },
+      { id: "menu", label: { en: "Boot Menu", "zh-Hans": "启动菜单" }, button: false },
+    ],
+  },
+  default_prefs: {
+    ShowPower: true,
+    ShowPanelPower: true,
+    ShowPanelBootSwitch: true,
+  },
+}

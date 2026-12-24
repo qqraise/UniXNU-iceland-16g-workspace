@@ -115,6 +115,10 @@ clone_or_keep "uefi-iceland" "$UEFI_ICELAND_URL" "$UEFI_ICELAND_COMMIT"
 clone_or_keep "iceland-gpu-userland" "$ICELAND_GPU_USERLAND_URL" "$ICELAND_GPU_USERLAND_COMMIT"
 checkout_pin "$WS_ROOT/checkouts/iceland-gpu-userland" \
   "$ICELAND_GPU_USERLAND_URL" "$ICELAND_GPU_USERLAND_COMMIT" "iceland-gpu-userland"
+# Phase M5 ErhaiStatus source pin (no release binary is stored in Git).
+clone_or_keep "ErhaiStatus" "$ERHAISTATUS_URL" "$ERHAISTATUS_COMMIT"
+checkout_pin "$WS_ROOT/checkouts/ErhaiStatus" \
+  "$ERHAISTATUS_URL" "$ERHAISTATUS_COMMIT" "ErhaiStatus"
 
 echo "==> Checking out pinned Mu-Silicium firmware dependencies..."
 ensure_uefi_dep "Common/Mu" "$MU_PLUS_URL" "$MU_PLUS_COMMIT"
@@ -160,6 +164,7 @@ echo "==> Applying workspace source fixes (before tree assembly)..."
 "$WS_ROOT/scripts/apply-m2-fixes.sh"
 "$WS_ROOT/scripts/apply-m3-fixes.sh"
 "$WS_ROOT/scripts/apply-m4-fixes.sh"
+"$WS_ROOT/scripts/apply-m5-fixes.sh"
 
 echo "==> Assembling build tree..."
 ./unixnu tree

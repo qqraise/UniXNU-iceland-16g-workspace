@@ -164,11 +164,11 @@
 - [ ] **Gate 5 验收**：Photo Booth/QuickTime 双摄取流正常、Safari 4K 视频硬解低 CPU 占用、手写笔压感书写流畅、UFS 顺序与随机读写显著提速且断电/重启数据零损坏。（按 [`docs/phase-m4-gate5-runbook.md`](docs/phase-m4-gate5-runbook.md) 真机执行）
 
 ### Phase M5：平板级 UX 收官、续航调优与长期演进
-- [ ] **状态栏与多系统切换**：编写 `configs/erhaistatus-iceland.json5` 并集成 [`yzddmr6/ErhaiStatus`](https://github.com/yzddmr6/ErhaiStatus)（显示 CPU 各簇频率、温度、网速、SuperVOOC 功率、自动旋屏开关、80% 充电上限与一键重启回 Android）。
-- [ ] **触控、虚拟键盘与自动旋屏**：接入 `UniXNU/QcomQshSensors`（加速度计/陀螺仪/ALS）+ `juniorWee` ALS 防抖阈值；评估打包 `baldur-osk` 虚拟键盘与 `OPDTouchControl` 触控增强、`disbar` 顶部蓝条隐藏工具。
-- [ ] **电源与休眠打磨**：验证 80% 充电限制、深度休眠唤醒后 Wi-Fi/BT/触控/背光自动恢复与 SuperVOOC 67W 温控曲线。
+- [x] **状态栏与多系统切换**：已新增 [`configs/erhaistatus-iceland.json5`](configs/erhaistatus-iceland.json5)、[`scripts/stage-m5-ux.sh`](scripts/stage-m5-ux.sh) 与 [`repos-m5.env`](repos-m5.env)（`ErhaiStatus@07e3f6b65348` 源码构建，4 KiB 签名并纳入 Owner TrustCache），由 `IcelandTelemetry` 发布 CPU 簇频率/温度、GPU、SuperVOOC/`PowerTelemetryData`、自动旋屏与 80% 充电开关，`IcelandBootMailbox` 提供 Android Slot B 一键重启；默认 boot-arg `als=2`。见 [`docs/phase-m5-notes.md`](docs/phase-m5-notes.md) §2–§3。
+- [x] **触控、虚拟键盘与自动旋屏**：已接入 pinned `QcomQshSensors`/`UniXNU-sheng` QSH ALS、`IcelandOrientation` 加速度计方向客户端、`juniorWee` 风格 `als-calm` 防抖（默认 40%，1500/3000 ms）与 [`tools/iceland-rotated/`](tools/iceland-rotated) 自动旋屏/触控旋转；`baldur-osk`/`OPDTouchControl`/`disbar` 作为可选 UX 组件在 runbook 记录评估，不默认打包。
+- [ ] **电源与休眠打磨**：内核侧已实现 80% 充电上限（55..100 有效、2% 滞回、SuperVOOC taper/退出）、ALS 显示/手动通知与休眠唤醒恢复钩子；真机停充/休眠唤醒 Wi-Fi/BT/触控/背光与 67W 温控曲线待 Gate 6 验证。
 - [ ] **长期追踪项**：持续跟进 [`zus12873/UniXNU-clustered-16k4k-pmap`](https://github.com/zus12873/UniXNU-clustered-16k4k-pmap) 与 `UniXNU/NativeMetal` Gen8 主线合入进度，逐步降低板级维护分叉。
-- [ ] **Gate 6 验收**：离线连续主力使用 4+ 小时（办公/浏览/视频/蓝牙外设/休眠唤醒）无 Panic、无驱动死锁，双系统切换 100% 可靠。
+- [ ] **Gate 6 验收**：离线连续主力使用 4+ 小时（办公/浏览/视频/蓝牙外设/休眠唤醒）无 Panic、无驱动死锁，双系统切换 100% 可靠；按 [`docs/phase-m5-gate6-runbook.md`](docs/phase-m5-gate6-runbook.md) 执行。
 
 ---
 

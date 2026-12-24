@@ -75,6 +75,7 @@ fi
 "$WS_ROOT/scripts/apply-m2-fixes.sh"
 "$WS_ROOT/scripts/apply-m3-fixes.sh"
 "$WS_ROOT/scripts/apply-m4-fixes.sh"
+"$WS_ROOT/scripts/apply-m5-fixes.sh"
 
 # Phase M3: inject per-device random serial/MLB/ROM from local/identity for this build
 # (restored to placeholders by the EXIT trap in board-identity.sh).

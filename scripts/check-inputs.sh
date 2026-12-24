@@ -97,6 +97,20 @@ else
 fi
 
 echo ""
+echo "=== 2c. OPD2513 Sensor Registry Pack (SSCPACK1) ==="
+SENSOR_PACK="${ICELAND_SENSOR_REGISTRY_PACK:-$WS_ROOT/inputs/sensors/registry.pack}"
+if [ ! -f "$SENSOR_PACK" ]; then
+  echo "  [MISSING] $SENSOR_PACK (run ./scripts/extract-opd2513-sensor-registry.sh from an adb-rooted OPD2513)"
+  miss=$((miss + 1))
+elif sensor_info="$(python3 "$WS_ROOT/scripts/checks/check-sscpack1.py" "$SENSOR_PACK" 2>&1)"; then
+  echo "  [OK]      registry.pack ($sensor_info, machine-local)"
+  ok=$((ok + 1))
+else
+  echo "  [INVALID] $SENSOR_PACK: $sensor_info"
+  miss=$((miss + 1))
+fi
+
+echo ""
 echo "=== 3. UEFI Qualcomm Proprietary DXEs (from stock xbl/uefi) ==="
 if [ -d "$UEFI_BIN/QcomPkg/Drivers" ]; then
   cnt="$(find "$UEFI_BIN/QcomPkg/Drivers" -name '*.inf' | wc -l | tr -d ' ')"

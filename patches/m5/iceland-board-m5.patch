@@ -1,0 +1,29 @@
+--- a/board.toml
++++ b/board.toml
+@@ -163,6 +163,8 @@
+   "opd2513-panic-reboot=1",
+   # Phase M3: WCN7860 software AWDL / AirDrop (awdl0, ShengEthernet + WifiAwdl).
+   "awdl=1",
++  # Phase M5: QSH auto-brightness / sensors (als=2 closed-loop ALS; orientation runs on sensor PD).
++  "als=2",
+   # Phase M3: make Apple Account / FairPlay / push / AirPlay / AirDrop / Weather daemons
+   # see kern.hv_vmm_present=0 while AMFI keeps /defaults/vmm-present=1. 249 chars <= 255.
+   "vmm-hide=adid,fairplayd,fairplaydeviceidentityd,akd,corebrightnessd,apsd,identityservicesd,imagent,AirPlayXPCHelper,AirPlayUIAgent,sharingd,rapportd,ControlCenter,wifip2pd,Weather,WeatherWidget,bluetoothd,BlueTool,AppleIDSettings,accountsd,appleaccountd,cdpd",
+@@ -191,7 +193,7 @@
+ owned_memory_outside_ranges = 64
+ # Fixed Low-DDR DMA arenas used by board drivers (must NOT be adopted by XNU VM)
+ owned_memory_outside_reserved = [
+-  "0xac000000:0x00100000", # IcelandAudioProbe kLowDmaPa (64 KiB 32-bit DMA)
++  "0xac000000:0x00100000", # AudioProbe DMA (64 KiB @0xac000000) + IcelandFastRpc (0xac020000/0xac030000)
+   "0xb0000000:0x08000000", # IcelandWifiRuntime kWifiDmaPa (128 MiB Peach DMA arena)
+ ]
+ packed_data_ramdisk = true
+@@ -208,7 +210,7 @@
+ # Phase M4: stage the machine-local vpu40_2v.mbn and signed camera CoreMediaIO
+ # userland into the single main boot add-on under /private/var/ngpu/firmware/.
+ # build-boot-runtime.py then appends every camera CDHash to owner trust cache.
+-firmware_tools = ["scripts/stage-video-firmware.py", "scripts/stage-camera-userland.py"]
++firmware_tools = ["scripts/stage-video-firmware.py", "scripts/stage-camera-userland.py", "scripts/stage-sensor-registry.py", "scripts/stage-m5-userland.py"]
+ trust_components = ["StaticTrustCache", "Cryptex1,SystemTrustCache", "Cryptex1,AppTrustCache"]
+ 
+ [package]
