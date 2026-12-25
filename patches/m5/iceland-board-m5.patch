@@ -23,7 +23,7 @@
  # userland into the single main boot add-on under /private/var/ngpu/firmware/.
  # build-boot-runtime.py then appends every camera CDHash to owner trust cache.
 -firmware_tools = ["scripts/stage-video-firmware.py", "scripts/stage-camera-userland.py"]
-+firmware_tools = ["scripts/stage-video-firmware.py", "scripts/stage-camera-userland.py", "scripts/stage-sensor-registry.py", "scripts/stage-m5-userland.py"]
++firmware_tools = ["scripts/stage-video-firmware.py", "scripts/stage-camera-userland.py", "scripts/stage-sensor-registry.py", "scripts/stage-m5-userland.py", "scripts/stage-bluetooth-firmware.py"]
  trust_components = ["StaticTrustCache", "Cryptex1,SystemTrustCache", "Cryptex1,AppTrustCache"]
  
  [package]

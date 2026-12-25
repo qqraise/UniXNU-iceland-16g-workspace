@@ -66,7 +66,7 @@ if [ -d "$TREE" ]; then
     echo "    assembled tree iceland-wifi-dma-normal-nc.patch refreshed"
   fi
   if [ -d "$TREE/scripts" ]; then
-    for s in stage-sensor-registry.py stage-m5-userland.py; do
+    for s in stage-sensor-registry.py stage-m5-userland.py stage-bluetooth-firmware.py; do
       if [ -f "$ICELAND_DIR/scripts/$s" ]; then
         cmp -s "$ICELAND_DIR/scripts/$s" "$TREE/scripts/$s" || \
           cp "$ICELAND_DIR/scripts/$s" "$TREE/scripts/$s"

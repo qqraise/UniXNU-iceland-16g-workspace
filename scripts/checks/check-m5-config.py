@@ -89,7 +89,8 @@ def main():
          "board.toml must describe OPD2513 FastRPC low DMA, not Sheng 0xd0000000")
     fw_tools = board.get("payload", {}).get("runtime", {}).get("firmware_tools", [])
     for tool in ("scripts/stage-video-firmware.py", "scripts/stage-camera-userland.py",
-                 "scripts/stage-sensor-registry.py", "scripts/stage-m5-userland.py"):
+                 "scripts/stage-sensor-registry.py", "scripts/stage-m5-userland.py",
+                 "scripts/stage-bluetooth-firmware.py"):
         need(tool in fw_tools, "board.toml runtime.firmware_tools missing %s" % tool)
 
     # ---- Telemetry + boot mailbox ----
