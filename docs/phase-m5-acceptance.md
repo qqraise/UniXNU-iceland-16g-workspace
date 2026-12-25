@@ -4,6 +4,16 @@
 
 **验收结论：不通过（发现 3 项真机必定失败/内核 Panic 的 P0 缺陷 + 5 项 P1 + 4 项 P2，须全部修复并复验后再进入 Gate 6 真机实测）**
 
+> **修复状态（2026-12-25 复验）：✅ 全部 12 项（P0×3 / P1×5 / P2×4）已修复并通过第三节全部 6 项离线复验。**
+> 复验证据：
+> 1. `apply-m0/m2/m3/m4/m5-fixes.sh` 幂等全部退出 0，`apply-m5` 静态门禁 `M5 gate: PASS (463 checks)`；
+> 2. `./scripts/checks/check-m5-config.py` 直接执行通过（463 项，含 P2-12 新增门禁：SM8850P FastRPC SID、禁止 `0x070` 全局 TLBI、Normal-NC pmap 放行、休眠限充守卫、`gPendingRotationDeg`/`gChargeLimitDirty`、TrustCache/CDHash 集成、非工作区根调用 `stage-m5-ux.sh`）；
+> 3. `(cd /tmp && …/scripts/stage-m5-ux.sh --check)` 通过（`$PROFILE_SRC` 绝对路径，16 个 profile 标记）；
+> 4. `scripts/build-m5-userland.sh --force` 从 pinned `ErhaiStatus@07e3f6b65348` 源码重建并 4 KiB ad-hoc 签名成功，CDHash 清单 `367d849f…`/`eb679499…`（`build/m5-userland/m5-userland-manifest.json`），经 `scripts/stage-m5-userland.py`（`[payload.runtime].firmware_tools`）写入 `owner-trust.bundle`；内核 `kernel.macho` sha256 `56a7e7aeb9300c2ad7c6fb38358d1fb4a2f8189bd936e54b0d7dd842364ac537`（28,651,704 B）含 94 个 M5 符号且 0 个 `ShengFastRpc` 符号；
+> 5. `scripts/check-pac.py`（2,985 vtable slots / 0 untyped PAC）与 `scripts/check-undef.py`（92,172 symbols / 0 missing）全绿；
+> 6. `check-publishable.sh --all`（156 files）与 `board-identity.sh --status`（`placeholders`）全绿。
+> Gate 6 真机实测另行执行（见 `docs/phase-m5-gate6-runbook.md`）。
+
 ---
 
 ## 一、已实测通过的交付项
