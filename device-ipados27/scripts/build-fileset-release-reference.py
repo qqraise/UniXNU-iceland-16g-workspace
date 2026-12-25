@@ -3,7 +3,11 @@
 
 Overlay copy (device-ipados27/scripts/): identical to the UniXNU pin except the
 weak-undefined stub regex also covers the three arm64_platform_*_hook slots that
-the force-loaded libArmCpu.a references via weak_import (ArmCpu.cpp:72-75).
+the force-loaded libArmCpu.a references via weak_import (ArmCpu.cpp:72-75), and
+the iceland_* shutdown/sleep hooks (iceland-shutdown-watchdog and platform-sleep
+patches) that the kernel core calls behind weak_import with their strong defs in
+the iceland package (IcelandPlatformPower.cpp / IcelandSleep.cpp), which is not
+force-loaded into this comparison kernel.
 """
 import json
 import os
@@ -158,12 +162,15 @@ def main():
     # comparison kernel never runs, the prelink step reads its layout. The arm64_platform_*_hook slots are
     # likewise weak_import refs from the force-loaded libArmCpu.a (ArmCpu.cpp:72-75) with no kernel-side
     # definition in the Phase-1 series (sheng-platform-sleep/psci-idle patches are not selected), so they
-    # are stubbed here too.
+    # are stubbed here too. The iceland_shutdown_arm/iceland_willshutdown_arm/iceland_sleep_stats_view hooks
+    # are weak_import refs from the kernel core (iceland-shutdown-watchdog / platform-sleep patches) whose
+    # strong defs live in the iceland package (IcelandPlatformPower.cpp / IcelandSleep.cpp); that package is
+    # force-loaded into the real kernel link but not into this comparison kernel, so they are stubbed here.
     build_log = (output / f'{mode}-build.log').read_text()
     require_link_phase(output / f'{mode}-obj/RELEASE_ARM64_BCM2837', options.lto,
                        result.returncode, build_log, output / f'{mode}-build.log')
     stub_names = sorted(set(re.findall(
-        r'^\s+"(_(?:native_[a-z0-9_]+|sheng_[a-z0-9_]+|boot_log_[a-z0-9_]+|boot_progress_[a-z0-9_]+|boot_cache_input_capture|cs_native4k_[a-z0-9_]+|arm64_platform_[a-z0-9_]+))"',
+        r'^\s+"(_(?:native_[a-z0-9_]+|sheng_[a-z0-9_]+|boot_log_[a-z0-9_]+|boot_progress_[a-z0-9_]+|boot_cache_input_capture|cs_native4k_[a-z0-9_]+|arm64_platform_[a-z0-9_]+|iceland_[a-z0-9_]+))"',
         build_log, re.M)))
     if stub_names:
         (output / 'native-stubs.c').write_text(''.join(f'long {name[1:]};\n' for name in stub_names))   # the linker names carry the leading underscore

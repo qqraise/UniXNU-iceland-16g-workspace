@@ -8,9 +8,16 @@ Pure-kernel board driver archive combining the iceland touch/HID/buttons stack:
     vtable SLOT POSITION against the 24A446 kernelcache fixture (hid-device-24A446.json).
   - QcomGeniSpi (GeniSpi.c): GENI SPI transport.
   - iceland package probes: IcelandHidProbe.cpp, IcelandTouchProbe.cpp,
-    IcelandNvtProtocol.c (NT36536 HUAXING), IcelandButtonsProbe.cpp (pmk8850).
-  - Minimal iceland_power_probe dispatcher (calls iceland_buttons_probe only).
+    IcelandNvtProtocol.c (NT36536 HUAXING).
   - NT36536 firmware embedded at fw_raw[0x50:] into __DATA,__firmware.
+
+Phase 4 note: the Phase-3 minimal iceland_power_probe dispatcher and the
+IcelandButtonsProbe.cpp compile are retired — the full power subsystem
+(IcelandPlatformPower.cpp chain, including iceland_buttons_probe /
+iceland_backlight_probe / iceland_input_boost / iceland_sleep_* real defs) is
+now wired by build_power.py into the legacy-display archive, matching the
+macOS track wiring model. Both archives are -force_load, so the display
+archive's power objects satisfy the touch archive's references.
 
 Wired through board-ipados27.toml [kernel.embedded_components] ShengHidInput and
 [kernel] archives; force-loaded via CONFIG_XNU_EXTRA_LD_ARCHIVES.
@@ -293,7 +300,6 @@ def main():
     iceland_root = device if (device / 'package' / 'touch').is_dir() else \
         device.parent / 'UniXNU-iceland'
     touch_dir = iceland_root / 'package' / 'touch'
-    power_dir = iceland_root / 'package' / 'power'
     sheng_hid = device.parent / 'UniXNU-sheng' / 'drivers' / 'ShengHidInput' / 'NativeHidInput.cpp'
     geni_spi_dir = device.parent / 'UniXNU' / 'drivers' / 'QcomGeniSpi'
     require(sheng_hid.is_file(), f'NativeHidInput.cpp not found: {sheng_hid}')
@@ -302,8 +308,6 @@ def main():
     for src in ('IcelandHidProbe.cpp', 'IcelandTouchProbe.cpp', 'IcelandNvtProtocol.c',
                 'IcelandNvtProtocol.h', 'IcelandTouchBoard.h', 'IcelandTouchNoise.h'):
         require((touch_dir / src).is_file(), f'touch source missing: {touch_dir / src}')
-    require((power_dir / 'IcelandButtonsProbe.cpp').is_file(),
-            f'buttons source missing: {power_dir / "IcelandButtonsProbe.cpp"}')
 
     # Firmware: workspace-root inputs/touch-fw (outside Git). Placeholder until the real
     # image is pulled from device odm:/firmware/tp/25926/.
@@ -442,9 +446,8 @@ def main():
     compile_from_record(cxx_rec, touch_dir / 'IcelandTouchProbe.cpp', touch_probe_obj, tree, ios_sdk,
                         extra=probe_inc, is_cpp=True, werror=False)
 
-    buttons_obj = out / 'IcelandButtonsProbe.o'
-    compile_from_record(cxx_rec, power_dir / 'IcelandButtonsProbe.cpp', buttons_obj, tree, ios_sdk,
-                        extra=probe_inc, is_cpp=True, werror=False)
+    # Phase 4: IcelandButtonsProbe.cpp is no longer compiled here — build_power.py
+    # (legacy-display archive) compiles it as part of the full power chain.
 
     nvt_obj = out / 'IcelandNvtProtocol.o'
     compile_from_record(c_rec, touch_dir / 'IcelandNvtProtocol.c', nvt_obj, tree, ios_sdk,
@@ -454,39 +457,14 @@ def main():
     compile_from_record(c_rec, geni_spi_dir / 'GeniSpi.c', geni_obj, tree, ios_sdk,
                         extra=['-I', geni_spi_dir], is_cpp=False, werror=False)
 
-    # 6. Minimal iceland_power_probe dispatcher + weak_import power-hook stubs (strong
-    #    extern "C"). Matches the real chain IcelandLegacyDisplayProbe -> iceland_power_probe
-    #    -> iceland_buttons_probe. Phase 3: the backlight probe call is relocated here as
-    #    well — macOS IcelandPlatformPower.cpp:238 calls iceland_backlight_probe() inside
-    #    iceland_power_probe (declared :30), and IcelandPlatformPower.cpp is NOT compiled in
-    #    the iceland archives (its strong iceland_power_probe would collide with this
-    #    dispatcher), so this dispatcher is the faithful call site. The strong definition
-    #    lives in the display archive's IcelandBacklight.late.o (both archives -force_load);
-    #    the probe early-returns unless boot-arg backlight=1 (IcelandBacklight.cpp:673-676),
-    #    so it is inert without the arg. IcelandCpuFreqProbe.cpp / IcelandSleep.cpp are NOT
-    #    compiled in the minimal iceland archives, yet IcelandTouchProbe.cpp:21/:451
-    #    weak-imports iceland_input_boost and IcelandButtonsProbe.cpp:35-37/:408-412
-    #    weak-import the three iceland_sleep_* hooks. weak_import does NOT auto-resolve to
-    #    null on this static arm64e link: the $auth_ptr$ia$ stubs force the linker to demand
-    #    a real definition (kernel.log: "Undefined symbols ... _iceland_input_boost /
-    #    _iceland_sleep_*"). Inert strong stubs keep the &sym / truthy guards passing while
-    #    making the calls no-ops (no CPU boost on touch, dark-charge disabled) — same pattern
-    #    as the display script weak_import stub block.
-    dispatcher_src = out / 'iceland_power_dispatcher.cpp'
-    dispatcher_src.write_text(
-        '#include <stdint.h>\n'
-        'extern "C" {\n'
-        'void iceland_buttons_probe(void);\n'
-        'void iceland_backlight_probe(void);\n'
-        'void iceland_power_probe(void) { iceland_buttons_probe(); iceland_backlight_probe(); }\n'
-        'void iceland_input_boost(uint32_t ms) { (void)ms; }\n'
-        'bool iceland_sleep_is_dark_charge(void) { return false; }\n'
-        'bool iceland_sleep_try_enter_dark_charge(void) { return false; }\n'
-        'void iceland_sleep_exit_dark_charge(const char *reason) { (void)reason; }\n'
-        '}\n')
-    dispatcher_obj = out / 'iceland_power_dispatcher.o'
-    compile_from_record(cxx_rec, dispatcher_src, dispatcher_obj, tree, ios_sdk,
-                        extra=[], is_cpp=True, werror=True)
+    # 6. Phase 4: the Phase-3 iceland_power_probe dispatcher and its weak_import power-hook
+    #    stubs (iceland_input_boost / iceland_sleep_is_dark_charge / iceland_sleep_try_enter_dark_charge /
+    #    iceland_sleep_exit_dark_charge) are retired. The real strong definitions now live in the
+    #    legacy-display archive's power objects — IcelandPlatformPower.o (iceland_power_probe),
+    #    IcelandCpuFreqProbe.o (iceland_input_boost), IcelandSleep.o (iceland_sleep_*), all
+    #    -force_load — so the weak-import guards in IcelandTouchProbe.cpp:21/:451 and
+    #    IcelandButtonsProbe.cpp:35-37/:408-412 resolve against real definitions instead of
+    #    inert stubs (no duplicate-symbol risk: both archives share one kernel link).
 
     # 7. Firmware embed: fw_raw[0x50:] into __DATA,__firmware as _iceland_touch_fw /
     #    _iceland_touch_fw_size (matching build_touch.py's offset logic).
@@ -513,8 +491,7 @@ def main():
     archive.unlink(missing_ok=True)
     objects = [
         nhi_late, *bind_objs,
-        hid_probe_obj, touch_probe_obj, nvt_obj, geni_obj, buttons_obj,
-        dispatcher_obj, fw_obj,
+        hid_probe_obj, touch_probe_obj, nvt_obj, geni_obj, fw_obj,
     ]
     run(['xcrun', 'ar', 'rcs', archive, *objects])
 
@@ -537,7 +514,6 @@ def main():
             'IcelandTouchProbe.cpp': str(touch_dir / 'IcelandTouchProbe.cpp'),
             'IcelandNvtProtocol.c': str(touch_dir / 'IcelandNvtProtocol.c'),
             'GeniSpi.c': str(geni_spi_dir / 'GeniSpi.c'),
-            'IcelandButtonsProbe.cpp': str(power_dir / 'IcelandButtonsProbe.cpp'),
         },
     }, indent=2) + '\n')
     print(f'Built iceland touch/HID/buttons archive on iPadOS 27.0.1 24A446: '

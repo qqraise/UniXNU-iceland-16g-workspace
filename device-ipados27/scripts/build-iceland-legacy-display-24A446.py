@@ -517,17 +517,18 @@ extern "C" uint32_t native_ufs_dpu_map(unsigned,const uint64_t *,unsigned) {retu
 extern "C" volatile uint32_t native_ufs_dpu_state = 0;
 /* Phase M0 upstream-pin compatibility (newer ArmCpu/Adreno740 weak imports; XNU sheng
  * idle/scheduler patches are not selected on iceland, so expose inert defaults).
- * The three arm64_platform_*_hook slots are ArmCpu callback-registration points
- * (ArmCpu.cpp:730/747 gate registration behind platform-sleep / armcpu-psci-idle boot
- * args, both default 0, and vanilla cpu.c has no call sites) — inert nullptr defaults.
- * sleep_hook mirrors sheng-platform-sleep.patch's cpu.c definition (excluded here). */
+ * The two arm64_platform_idle_*_hook slots are ArmCpu callback-registration points
+ * (ArmCpu.cpp:730/747 gate registration behind armcpu-psci-idle boot args, default 0,
+ * and vanilla cpu.c has no call sites) — inert nullptr defaults.
+ * sleep_hook is NOT stubbed: Phase 4's iceland-platform-sleep.patch (in the patch series)
+ * strong-defines arm64_platform_sleep_hook in osfmk/arm64/cpu.c, which is in the same
+ * kernel link — keeping the stub would collide as a duplicate strong symbol. */
 extern "C" volatile uint32_t native_external_display_active = 0;
 extern "C" volatile uint32_t sheng_system_sleeping = 0;
 extern "C" bool sheng_sched_has_active_gpu_render(void) {return false;}
 extern "C" void sheng_sched_note_gpu_client_thread(void) {}
 extern "C" void *arm64_platform_idle_enter_hook = nullptr;
 extern "C" void *arm64_platform_idle_resume_hook = nullptr;
-extern "C" void *arm64_platform_sleep_hook = nullptr;
 struct NativeUfsStoreRun { uint64_t rel; uint32_t blocks; void *dst; };
 extern "C" int native_ufs_store_read(uint64_t, uint32_t, void *);
 extern "C" int native_ufs_store_readv(const NativeUfsStoreRun *runs, uint32_t count) {
@@ -537,12 +538,12 @@ extern "C" int native_ufs_store_readv(const NativeUfsStoreRun *runs, uint32_t co
 }
 /* Inert stubs for probe call sites whose real drivers are not in the Phase 1 archive set.
  * native_legacy_panel_off is NOT stubbed: NativeLegacyDisplay.cpp strong-defines it.
- * format attribute lives on the declaration only (definition cannot carry it under -Wgcc-compat).
+ * iceland_power_log is NOT stubbed: Phase 4's power/IcelandPlatformPower.cpp:210
+ * strong-defines it (compiled by build_power.py), so the probe's reference resolves
+ * against the real def at kernel link.
  * The compiled probe object references these as unmangled C symbols (nm IcelandLegacyDisplayProbe.o),
  * so every stub MUST be extern "C" — plain C++ definitions mangle to __Z... and the final
  * kernel link fails with undefined _<name> (run 8/9 kernel.log undefined-symbol block). */
-extern "C" void iceland_power_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
-extern "C" void iceland_power_log(const char *fmt, ...) {}
 /* iceland_adreno840_irq_diag / iceland_adreno840_probe are NOT stubbed: with
  * CONFIG_XNU_NATIVE_ADRENO=y (Phase 3 步骤 1) libAdreno740.a is -force_load'd and
  * IcelandGpuPower.o strong-defines both (nm: T _iceland_adreno840_irq_diag,
@@ -556,33 +557,45 @@ extern "C" void sheng_ethernet_probe(void) {}
  * is compiled by the macOS display script but by no ipados27 archive; the probe's
  * extern "C" ref (IcelandLegacyDisplayProbe.cpp:558/:795) needs this strong def. */
 extern "C" void native_soft_gpu_probe(void) {}
-/* iceland_hid_probe / iceland_touch_probe / iceland_power_probe are NOT stubbed here:
- * build-iceland-touch-24A446.py's libIcelandTouchHid.a strong-defines all three
- * (IcelandHidProbe.cpp:223 / IcelandTouchProbe.cpp:547 / dispatcher -> IcelandButtonsProbe).
- * Keeping stubs here would collide with the touch archive at kernel link (duplicate
- * strong symbols under -force_load). */
-extern "C" void iceland_usb_probe(void) {}
-extern "C" void iceland_audio_probe(void) {}
-extern "C" void iceland_wifi_probe(void) {}
-extern "C" void iceland_bluetooth_probe(void) {}
-extern "C" void iceland_video_probe(void) {}
+/* iceland_hid_probe / iceland_touch_probe remain in the touch archive
+ * (build-iceland-touch-24A446.py's libIcelandTouchHid.a: IcelandHidProbe.cpp:223 /
+ * IcelandTouchProbe.cpp:547). iceland_power_probe is NOT stubbed: Phase 4's
+ * power/IcelandPlatformPower.cpp:223 strong-defines it (the Phase-3 minimal dispatcher
+ * in the touch archive is retired). The five Phase-4 subsystem probes are NOT stubbed
+ * either — their real strong defs are in this archive's force-loaded objects:
+ * iceland_usb_probe (usb/IcelandUsbProbe.cpp:61), iceland_audio_probe
+ * (audio/IcelandAudioProbe.cpp:1411), iceland_wifi_probe (wifi/IcelandWifiRuntime.cpp:633),
+ * iceland_bluetooth_probe (bluetooth/IcelandBluetoothProbe.cpp:1388), iceland_video_probe
+ * (video/IcelandVideoProbe.cpp:1015). Keeping stubs would collide as duplicate strong
+ * symbols under -force_load. */
+/* Phase 4 audio (NativeIOA2Audio route, PLAN 7.2): ShengAudioService.cpp (macOS-track
+ * IOKit audio service) is excluded from the ipados27 archive set, but IcelandAudioProbe.cpp
+ * references four of its symbols natively (externs :33-38; uses: native_audio_service[7]
+ * read/write :558/:560/:1360, static-init call :1121, service-start call :1124). Inert
+ * strong stubs keep the probe linkable; its macOS-HAL publish step (:1118-1127) stays
+ * inert (service state stays 0). native_audio_clock is declaration-only in the probe (no
+ * relocation emitted) but is defined here for symmetry with ShengAudioService.cpp:25.
+ * The static-init stub carries the same asm alias the probe declares at :35, so the call
+ * at :1121 resolves to __GLOBAL__sub_I_ShengAudioService.cpp. */
+extern "C" volatile int32_t native_audio_service[8] = {0};
+extern "C" volatile uint64_t native_audio_clock[4] = {0};
+extern "C" void sheng_audio_service_start(void) {}
+extern "C" void native_audio_service_static_init(void) __asm__("__GLOBAL__sub_I_ShengAudioService.cpp");
+extern "C" void native_audio_service_static_init(void) {}
 extern "C" void iceland_camera_init(void) {}
+/* Camera deferred in this port (no ipados27 camera builder): inert stub keeps the power
+ * probe linkable — IcelandPlatformPower.cpp:18 weak_imports iceland_camera_quiesce
+ * (:79/:90), and weak_import does NOT auto-resolve on a static arm64e link. */
+extern "C" void iceland_camera_quiesce(void) {}
 /* wcd939x DP audio codec bridge — IcelandDp.c:288-291 non-weak externs (refs: rd :807,
- * wr :815/:820, close :832, open :846). macOS defines these in power/IcelandSuperVooc.cpp
- * (GPIO 44/45 open-drain I2C), which is not compiled in the iceland archive set. Inert
- * failure answers: rc != 0 -> i2c_open() logs "wcd939x open failed" and every DP caller
- * (:1091/:1106/:1151/:1480/:1666) skips the codec path gracefully. */
-extern "C" int iceland_wcd939x_dp_open(uint8_t *outSavedPage) { (void)outSavedPage; return -1; }
-extern "C" int iceland_wcd939x_dp_rd(uint16_t reg, uint8_t *out) { (void)reg; (void)out; return -1; }
-extern "C" int iceland_wcd939x_dp_wr(uint16_t reg, uint8_t val) { (void)reg; (void)val; return -1; }
-extern "C" void iceland_wcd939x_dp_close(void) {}
-/* dp weak_import USB hooks (IcelandDp.c:285-286, guarded refs :943-948): the real defs
- * live in usb/IcelandDwc3.cpp:1335/1339, which no ipados27 archive compiles. weak_import
- * does NOT auto-resolve on this static arm64e link (same $auth_ptr$ia$ pattern as the
- * touch dispatcher), so inert strong stubs are required: ss_held -> 0 mirrors the real
- * gQmpPhyUp==0 state (QMP PHY down -> dp skips the USB-release path), release -> no-op. */
-extern "C" int iceland_usbh_ss_held(void) { return 0; }
-extern "C" void iceland_usb_release_qmp_for_dp(void) {}
+ * wr :815/:820, close :832, open :846). NOT stubbed: Phase 4's power/IcelandSuperVooc.cpp
+ * strong-defines all four (:1948/:1964/:1976/:1988, GPIO 44/45 open-drain I2C), compiled
+ * by build_power.py into this archive's force-loaded object set. */
+/* dp weak_import USB hooks (IcelandDp.c:285-286, guarded refs :943-948): NOT stubbed —
+ * Phase 4's usb/IcelandDwc3.cpp:1335/1339 strong-defines both (compiled by build_usb.py
+ * into this archive's force-loaded object set), so the `&sym` guards resolve against the
+ * real defs at kernel link. weak_import does NOT auto-resolve on a static arm64e link —
+ * the strong defs are what satisfies the guards. */
 /* The Phase 1 stubs iceland_backlight_display_power / iceland_dp_init are REMOVED: the real
  * drivers are now in this archive (IcelandBacklight.cpp:656 extern "C" / IcelandDp.c:4219 C
  * strong defs), so the probe's weak_import refs (IcelandLegacyDisplayProbe.cpp:21/:28) and
@@ -679,27 +692,66 @@ extern "C" int sheng_boot_watchdog_policy(void *, uint64_t) { return 0; }
     compile_cpp(pkg / 'KeyStoreProbe.cpp', out / 'KeyStoreProbe.o')
 
     # 6. Phase 3 display-stack drivers (boot-arg gated, inert until their hardware path runs):
-    #    IcelandDpuDirect.cpp (dpu-direct=1 + panel match), dual KTZ8869 backlight
-    #    (backlight=1; LidClamshell.h is header-only, from the sheng clone), and the
-    #    DisplayPort link driver dp/IcelandDp.c via build_dp.py (icedp*). DpuDirect has no
-    #    static-init symbol; the backlight does (__GLOBAL__sub_I_IcelandBacklight.cpp renamed
-    #    iceland_backlight_static_init, IcelandBacklight.cpp:56) — make_late globalizes it
-    #    exactly as macOS build_power.py does, and the probe body calls
-    #    iceland_backlight_static_init() explicitly (IcelandBacklight.cpp:677).
+    #    IcelandDpuDirect.cpp (dpu-direct=1 + panel match), and the DisplayPort link driver
+    #    dp/IcelandDp.c via build_dp.py (icedp*). The dual KTZ8869 backlight moved to
+    #    Phase 4's build_power.py (same make_late globalization of its static-init symbol,
+    #    IcelandBacklight.cpp:56); LidClamshell.h stays checked here (build_power include).
     dpu_src = pkg / 'IcelandDpuDirect.cpp'
     compile_cpp(dpu_src, out / 'IcelandDpuDirect.o', ('-Oz', '-I', str(pkg)))
 
-    power_dir = pkg / 'power'
+    # Phase 4: the inline IcelandBacklight.cpp compile is RETIRED — build_power.py compiles
+    # it with the same make_late globalization (IcelandBacklight.cpp:56 static-init rename);
+    # compiling it here as well would duplicate __GLOBAL__sub_I_IcelandBacklight.cpp.
     sheng_pkg = device.parent / 'UniXNU-sheng' / 'package'
     require((sheng_pkg / 'LidClamshell.h').is_file(), f'Missing sheng header: {sheng_pkg / "LidClamshell.h"}')
-    bl_o = out / 'IcelandBacklight.o'
-    bl_late = out / 'IcelandBacklight.late.o'
-    compile_cpp(power_dir / 'IcelandBacklight.cpp', bl_o, ('-I', str(power_dir), '-I', str(sheng_pkg)))
-    make_late(objcopy, bl_o, bl_late, 'IcelandBacklight.cpp')
 
     sys.path.insert(0, str(pkg / 'dp'))
     from build_dp import build_dp_objects
     dp_objs = build_dp_objects(tree=tree, pkg=pkg, out=out, require=require, run=run)
+
+    # Phase 4 (PLAN §七): full subsystem builders, in the macOS archive script's order
+    # (usb 6d -> audio 6e -> wifi 6f -> bluetooth -> power 6h -> video 6k). Sensors/ACM/
+    # camera are deferred (no ipados27 builders; iceland_camera_init stub stays inert).
+    sys.path.insert(0, str(pkg / 'usb'))
+    from build_usb import build_usb_objects
+    usb_objs = build_usb_objects(
+        pkg=pkg, out=out, slide=slide, abi_sha=abi['kernelcache_sha256'],
+        pure_target=PURE_TARGET, objcopy=objcopy,
+        compile_cpp=compile_cpp, assemble=assemble, make_late=make_late,
+        object_symbols=object_symbols, object_vtable=object_vtable, discriminator=discriminator,
+        require=require,
+    )
+
+    sys.path.insert(0, str(pkg / 'audio'))
+    from build_audio import build_audio_objects
+    audio_objs = build_audio_objects(
+        tree=tree, pkg=pkg, out=out, objcopy=objcopy,
+        compile_c=compile_c, compile_cpp=compile_cpp, make_late=make_late, require=require, run=run,
+    )
+
+    sys.path.insert(0, str(pkg / 'wifi'))
+    from build_wifi import build_wifi_objects
+    wifi_objs = build_wifi_objects(pkg=pkg, out=out, compile_c=compile_c, compile_cpp=compile_cpp)
+
+    sys.path.insert(0, str(pkg / 'bluetooth'))
+    from build_bluetooth import build_bluetooth_objects
+    bt_objs = build_bluetooth_objects(
+        tree=tree, pkg=pkg, out=out, compile_cpp=compile_cpp, require=require, run=run,
+    )
+
+    sys.path.insert(0, str(pkg / 'power'))
+    from build_power import build_power_objects
+    power_objs = build_power_objects(
+        tree=tree, pkg=pkg, out=out, objcopy=objcopy,
+        compile_c=compile_c, compile_cpp=compile_cpp, make_late=make_late, require=require, run=run,
+    )
+
+    sys.path.insert(0, str(pkg / 'video'))
+    from build_video import build_video_objects
+    video_objs = build_video_objects(
+        tree=tree, pkg=pkg, out=out, objcopy=objcopy,
+        compile_c=compile_c, compile_cpp=compile_cpp, make_late=make_late, require=require,
+    )
 
     # 7. Archive into libNativeLegacyDisplay.late.a + emit build-report.json
     archive = out / 'libNativeLegacyDisplay.late.a'
@@ -708,7 +760,8 @@ extern "C" int sheng_boot_watchdog_policy(void *, uint64_t) { return 0; }
         disp_late, out / 'original-bindings.o', out / 'original-addresses.o',
         out / 'IcelandLegacyDisplayProbe.o', out / 'LegacyDisplaySupport27.o', gop_late,
         out / 'KeyStoreProbe.o', aks_late,
-        out / 'IcelandDpuDirect.o', bl_late, *dp_objs,
+        out / 'IcelandDpuDirect.o',
+        *usb_objs, *audio_objs, *wifi_objs, *bt_objs, *power_objs, *video_objs, *dp_objs,
     ]
     run(['xcrun', 'ar', 'rcs', str(archive), *map(str, archive_objs)])
 
@@ -721,6 +774,10 @@ extern "C" int sheng_boot_watchdog_policy(void *, uint64_t) { return 0; }
         dpu_src, pkg / 'power/IcelandBacklight.cpp', sheng_pkg / 'LidClamshell.h',
         pkg / 'dp/build_dp.py', pkg / 'dp/IcelandDp.c',
         pkg / 'dp/iceland_dp_link.h', pkg / 'dp/iceland_dp_modes.h',
+        pkg / 'usb/build_usb.py', pkg / 'usb-xdci-24A446.json', pkg / 'usb-xhci-24A446.json',
+        pkg / 'audio/build_audio.py', pkg / 'wifi/build_wifi.py',
+        pkg / 'bluetooth/build_bluetooth.py', pkg / 'power/build_power.py',
+        pkg / 'video/build_video.py',
     ]
 
     def rel(p: Path) -> str:

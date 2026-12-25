@@ -395,19 +395,25 @@ def main():
     # absent-provider fallback (or the sheng KERN_NOT_SUPPORTED precedent), so the
     # GPU power/thermal logic behaves exactly as if the provider were missing.
     # Remove each stub as its real provider is compiled into the kernel.
+    # Phase 4 (phase4-r3): the four power/thermal stubs (iceland_soc_max_temp_deci,
+    # iceland_battery_temp_deci, iceland_gpu_activity_notify, iceland_pm_lpm) are
+    # REMOVED — the real providers power/IcelandBatteryProbe.cpp (:1741),
+    # power/IcelandCpuFreqProbe.cpp (:669/:741) and power/IcelandThermalLevel.cpp
+    # (:46) are now compiled by the ipados27 display archive into
+    # libNativeLegacyDisplay.late.a (force-loaded into the same kernel link), so
+    # the weak_import + &sym guards in IcelandGpuPower.cpp (:915-918, uses
+    # :1065-1106) resolve against them; keeping the stubs caused 4 duplicate-symbol
+    # link errors (phase4-r3). weak_import does NOT auto-resolve on a static
+    # arm64e link — the strong defs are what satisfies the guards.
     stub_src = objs_dir / 'IcelandAdrenoStubs.c'
     stub_src.write_text('''/* SPDX-License-Identifier: BSD-2-Clause-Patent */
 #include <stdint.h>
 
-/* power/thermal telemetry. Real providers: power/IcelandBatteryProbe.cpp,
- * power/IcelandCpuFreqProbe.cpp, power/IcelandThermalLevel.cpp -- compiled only
- * by the macOS display archive; the ipados27 display archive compiles none of
- * them. Values match the absent-provider fallbacks in IcelandGpuPower.cpp
- * gpuDcvsThread: cpuT 0, battT 250 (25.0 C), no LPM. */
-int32_t iceland_soc_max_temp_deci(void) { return 0; }
-int32_t iceland_battery_temp_deci(void) { return 250; }
-void iceland_gpu_activity_notify(uint32_t busyPct) { (void)busyPct; }
-volatile uint32_t iceland_pm_lpm = 0;
+/* power/thermal telemetry stubs REMOVED (phase4-r3 duplicate symbols): the real
+ * providers power/IcelandBatteryProbe.cpp, power/IcelandCpuFreqProbe.cpp and
+ * power/IcelandThermalLevel.cpp are compiled by the ipados27 display archive
+ * (libNativeLegacyDisplay.late.a, force-loaded into the same kernel link); the
+ * weak_import + &sym guards in IcelandGpuPower.cpp resolve against them. */
 
 /* Real provider: XNU patch gpupool-device-pager-close (macOS only; the ipados27
  * patch series does not carry it). KERN_NOT_SUPPORTED (46) keeps the pool view

@@ -138,7 +138,7 @@ fd = "Build/icelandPkg/{target}_CLANGPDB/FV/SILICIUM_UEFI.fd"
 # log, but the breakpoint/dead-loop exits are removed so vendor TZ/SCM asserts under
 # "fastboot boot" cannot freeze the firmware. Applied to Mu_Basecore for the build
 # and reverted afterwards by the unixnu firmware step.
-patches = ["Resources/Patches/iceland-assert-no-halt.patch"]
+patches = ["Resources/Patches/iceland-assert-no-halt.patch", "Resources/MuPatches/Gic-Spurious.patch"]
 # Phase M1: uefi-iceland carries only .gitmodules text (no gitlink entries), so
 # `git submodule update` fails. Its Mu-Silicium dependencies are cloned at pinned
 # commits by setup-workspace-ipados27.sh / apply-m1-fixes.sh instead.
@@ -146,15 +146,16 @@ submodules = []
 packages = [
   "{uefi}",
   "{uefi}/Platforms/OnePlus",
-  # Phase M1: the locally extracted Qualcomm DXE tree (QcomPkg.dsc.inc,
-  # QcomPkg/Extra.fdf.inc and the APRIORI IortDtDxe path resolve through it).
-  "{uefi}/Binaries/iceland",
   "{tree}/package",
   "{tree}/drivers/DarwinBoot",
   "{edk2}",
   "{uefi}/Common/Mu",
   "{uefi}/Common/Mu_OEM_Sample",
   "{uefi}/Silicon/Qualcomm",
+  # Keep Binaries/iceland AFTER Silicon/Qualcomm so its stale QcomPkg copy cannot
+  # shadow Silicon/Qualcomm/QcomPkg (which defines PcdBuildXblHobs and updated
+  # PlatformPeiLib). Binaries/iceland/QcomPkg/Drivers/* resolves via {uefi}.
+  "{uefi}/Binaries/iceland",
   "{uefi}/Silicon/Silicium",
   "{uefi}/Silicium-ACPI",
   "{uefi}/Silicium-ACPI/Platforms/OnePlus",
@@ -225,6 +226,10 @@ kernel_args = [
   "timebase-user=1",
   "kt_fixed_zones=120",
   "-no_slto_panic",
+  # Cap in-core compressor pool at 2.5 GiB on 4 KiB pages (655360 * 4 KiB, byte parity
+  # with sheng/fuxi 163840 * 16 KiB) so the 7.5 GiB compressor submap + 16 GiB zones fit
+  # alongside the full 13.5 GiB high-DDR physical aperture on the !ARM_LARGE_MEMORY layout.
+  "vm_compression_limit=655360",
   "use_contiguous_hint=0",
   "interrupt-masked-debug-mode=0",
   "sched_preemption_disable_debug_mode=0",
@@ -269,6 +274,33 @@ kernel_args = [
   "smp=1",
   "armcpu-spi-ipi=1",
   "armcpu-self-ipi=1",
+  # Phase 4: peripheral enable switches. Each probe is gated by its own boot-arg
+  # (IcelandLegacyDisplayProbe.cpp:800-809 fans out to the six subsystem probes)
+  # and stays inert until the matching closed-source firmware is present, so these
+  # are safe to set ahead of the hardware gate rounds. Arg names are taken from the
+  # iceland probe sources, NOT copied from the sheng board (which reads bluetooth=).
+  # Wi-Fi 7 (WCN7860) + Bluetooth (QUP3 SE5): iceland reads wifi= / bt=.
+  "wifi=5",
+  "bt=1",
+  # Audio (NativeIOA2Audio + ADSP) and USB (DWC3): adsp= / audio= / usb=.
+  "adsp=2",
+  "audio=12",
+  "usb=1",
+  # Power: CPU frequency scaling. The power core (PE_halt_restart + PSCI off/reset)
+  # installs unconditionally in iceland_power_probe; cpufreq=4 enables DVFS.
+  # platform-sleep=1 is deliberately NOT set here (macOS parity; the sleep path is a
+  # hardware-gate 4.x opt-in that lifts sleep-disabled via the platform-sleep patch).
+  "cpufreq=4",
+  # Advanced peripherals: video hard-decode (QcomIris), gated by icevideo=.
+  "icevideo=1",
+  # Apple ecosystem: ios-auth-compat has real readers in the ipados27 link
+  # (owner-compat-inject: mac_base.c kIosAuthArg + kern_exec.c:7049) and the
+  # ios-auth-compat-addon-mount profile patch mounts /private/var/ngpu/{lib,bin}
+  # over /usr/lib{exec} only when those dirs exist, so the arg is inert until
+  # the userspace payload lands. appsync=1 / aks-data-identity=2 /
+  # ios-store-compat=1 are NOT set: their patches are deferred (no reader exists
+  # in the iceland tree yet — see PLAN.md §7.6).
+  "ios-auth-compat=1",
 ]
 
 [payload.adt]
@@ -308,7 +340,12 @@ unixnu = "../UniXNU"
 "ipados-27.0.1-24A446" = "iceland_ipados27_4k_defconfig"
 
 # Phase M1: OPD2513 boot transport (porting.toml packaging area: bootimg v4,
-# page_size 4096, fastboot max-download-size 768 MiB, embedded ICELANDESP FAT32).
+# page_size 4096, fastboot max-download-size 768 MiB, ICELANDESP FAT32 payload).
+# The packed UNXNFAT1 payload is appended right after BootShim + UEFI FD in the
+# kernel stream. BootShim records its address/size in a 24-byte mailbox at
+# 0xC68FF000 (the last 4 KiB of iceland FD_Reserved, 0xC6800000..0xC6900000),
+# and UniXNURamDiskDxe publishes that FAT as the payload BlockIo volume without
+# depending on the stock bootloader rewriting /chosen initrd properties.
 # The appended device tree is the stock 16GB FDT extracted from this unit
 # (scripts/extract-opd2513-uefi-inputs.sh installs it as the uefi-iceland FdtBlob);
 # its path is machine-local, so it is supplied via unixnu.local.toml `dtb` or

@@ -9,6 +9,11 @@ iceland-ufs-part-read.patch
 iceland-bootb-switch.patch
 ipados27-source-storage-runtime.patch
 zzzz-sheng-ipados27-bringup.patch
+# Phase 4：外设与生态（网络 DMA → 电源/睡眠 → 关机看门狗；platform-sleep 必须先于 shutdown-watchdog）。
+iceland-wifi-dma-normal-nc.patch
+iceland-platform-sleep.patch
+iceland-pm-lowpowermode.patch
+iceland-shutdown-watchdog.patch
 ipados27-vmwait-dyld-pager-source-release.patch
 ipados27-sheng-tmp-dyld-initial-page-workaround.patch
 ipados27-sheng-bsd-checkpoints.patch
