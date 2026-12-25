@@ -84,8 +84,14 @@ F2FS 收缩流程，不属于本手册范围。
    bash scripts/build-opensource-ipados27.sh        # defconfig + package + kernel（strict SHA 门禁）
    ```
 
-   构建后**手动**重跑文件级门禁（驱动不自动跑）：`scripts/check-pac.py`（24A446 全量命令见
-   PLAN §6.6 记录）与 `scripts/check-undef.py`，两者必须 exit 0。
+   构建后**手动**重跑文件级门禁（驱动不自动跑），必须指定 `--track ipados`，
+   否则脚本会默认检查 macOS 27.3 树并给出假绿：
+
+   ```sh
+   python3 scripts/check-pac.py --track ipados
+   python3 scripts/check-undef.py --track ipados
+   python3 scripts/checks/check-uefi-text.py --track ipados
+   ```
 3. **首装 Data seed**：`--init-data` 必须与 kernel + payload 绑定在**同一次** `unixnu build`
    调用中（runtime 拒绝 payload-only `--init-data`），且需要 root：
 

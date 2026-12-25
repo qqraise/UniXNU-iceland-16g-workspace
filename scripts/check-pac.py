@@ -60,11 +60,13 @@ import tempfile
 from pathlib import Path
 
 WS_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_UNIXNU = WS_ROOT / 'checkouts/UniXNU'
-DEFAULT_DEVICE = WS_ROOT / 'checkouts/UniXNU-iceland'
-DEFAULT_OUT = DEFAULT_UNIXNU / 'out/iceland/macos-27.3-26C5035r/iceland_macos'
+sys.path.insert(0, str(WS_ROOT / 'scripts/checks'))
+from tracks import track_preset  # noqa: E402
+DEFAULT_UNIXNU = track_preset('macos')['unixnu']
+DEFAULT_DEVICE = track_preset('macos')['device']
+DEFAULT_OUT = track_preset('macos')['out']
 DEFAULT_TREE = DEFAULT_OUT / 'tree'
-PROFILE_TOML = DEFAULT_UNIXNU / 'profiles/os/macos-27.3-26C5035r/profile.toml'
+PROFILE_TOML = track_preset('macos')['profile']
 
 
 def die(msg):
@@ -631,18 +633,20 @@ def default_outputs(out_dir):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument('--tree', type=Path, default=DEFAULT_TREE)
-    ap.add_argument('--device', type=Path, default=DEFAULT_DEVICE)
-    ap.add_argument('--out', type=Path, default=DEFAULT_OUT)
-    ap.add_argument('--profile', type=Path, default=PROFILE_TOML,
+    ap.add_argument('--track', choices=('macos', 'ipados'), default='macos',
+                    help='build track whose defaults are used (explicit path/ABI flags override)')
+    ap.add_argument('--tree', type=Path, default=None)
+    ap.add_argument('--device', type=Path, default=None)
+    ap.add_argument('--out', type=Path, default=None)
+    ap.add_argument('--profile', type=Path, default=None,
                     help='OS profile.toml providing kernelcache_sha256')
-    ap.add_argument('--abi-suffix', default='26C5035r',
+    ap.add_argument('--abi-suffix', default=None,
                     help='ABI fixture/build suffix (24A446 for iPadOS 27.0.1)')
-    ap.add_argument('--unixnu', type=Path, default=DEFAULT_UNIXNU,
+    ap.add_argument('--unixnu', type=Path, default=None,
                     help='UniXNU checkout root (fallback scripts/data location)')
     ap.add_argument('--ioaccel-instance-bytes', type=int, default=136,
                     help='expected IOAccelerator base ABI instance_bytes')
-    ap.add_argument('--ioaccel-virtual-entries', type=int, default=272,
+    ap.add_argument('--ioaccel-virtual-entries', type=int, default=None,
                     help='expected IOAccelerator base ABI virtual_entries')
     ap.add_argument('--kernelcache', type=Path, default=None,
                     help='decompressed kernelcache enabling the AGXAccelerator '
@@ -652,21 +656,28 @@ def main():
     ap.add_argument('paths', nargs='*', help='archives or objects to scan')
     args = ap.parse_args()
 
-    device = args.device.resolve()
-    tree = args.tree.resolve()
-    out_dir = args.out.resolve()
-    target_sha = parse_kernelcache_sha(args.profile)
+    preset = track_preset(args.track)
+    device = (args.device or preset['device']).resolve()
+    tree = (args.tree or preset['out'] / 'tree').resolve()
+    out_dir = (args.out or preset['out']).resolve()
+    profile = args.profile or preset['profile']
+    abi_suffix = args.abi_suffix or preset['abi_suffix']
+    unixnu = (args.unixnu or preset['unixnu']).resolve()
+    virtual_entries = (args.ioaccel_virtual_entries
+                       if args.ioaccel_virtual_entries is not None
+                       else preset['ioaccel_virtual_entries'])
+    target_sha = parse_kernelcache_sha(profile)
 
-    validate_abi_fixtures(device, tree, target_sha, args.abi_suffix, args.unixnu.resolve(),
-                          (args.ioaccel_instance_bytes, args.ioaccel_virtual_entries))
+    validate_abi_fixtures(device, tree, target_sha, abi_suffix, unixnu,
+                          (args.ioaccel_instance_bytes, virtual_entries))
 
     if args.fixtures_only:
         print('PAC check: OK (fixtures only)')
         return 0
 
-    vt_slots = check_compiled_vtables(device, out_dir, args.abi_suffix,
-                                      tree, args.unixnu.resolve(), args.kernelcache)
-    print(f'Compiled vtables: {vt_slots} slots verified against {args.abi_suffix} ABI fixtures OK')
+    vt_slots = check_compiled_vtables(device, out_dir, abi_suffix,
+                                      tree, unixnu, args.kernelcache)
+    print(f'Compiled vtables: {vt_slots} slots verified against {abi_suffix} ABI fixtures OK')
 
     paths = [Path(p) for p in args.paths] if args.paths else default_outputs(out_dir)
     if not paths:

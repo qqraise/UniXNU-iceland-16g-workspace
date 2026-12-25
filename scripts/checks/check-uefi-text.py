@@ -31,9 +31,14 @@ except ModuleNotFoundError:
     sys.exit('check-uefi-text: Python >= 3.11 required (tomllib); run with /opt/homebrew/bin/python3')
 
 WS_ROOT = Path(__file__).resolve().parents[2]
-UEFI = WS_ROOT / 'checkouts/uefi-iceland'
-ICELAND = WS_ROOT / 'checkouts/UniXNU-iceland'
-UNIXNU = WS_ROOT / 'checkouts/UniXNU'
+sys.path.insert(0, str(WS_ROOT / 'scripts/checks'))
+from tracks import track_preset  # noqa: E402
+
+_PRESET = track_preset('macos')
+UEFI = _PRESET['uefi']
+ICELAND = _PRESET['device']
+UNIXNU = _PRESET['unixnu']
+OUT = _PRESET['out']
 MEMMAP = UEFI / 'Platforms/OnePlus/icelandPkg/Library/MemoryMapLib/MemoryMapLib.c'
 ASSERT_PATCH = 'Resources/Patches/iceland-assert-no-halt.patch'
 TEXT_SUFFIXES = {'.dsc', '.fdf', '.dec', '.inf', '.inc', '.c', '.h', '.py', '.txt', '.S', '.toml'}
@@ -202,7 +207,7 @@ def check_bootimg_dtb(board, explicit, require):
         if dtb is None and board:
             configured = board.get('bootimg', {}).get('dtb')
             if configured:
-                out = UNIXNU / 'out/iceland/macos-27.3-26C5035r/iceland_macos'
+                out = OUT
                 dtb = (out / 'tree' / configured).resolve()
     if dtb is None:
         msg = ('no bootimg dtb configured; extract the stock 16GB FDT with '
@@ -221,10 +226,17 @@ def check_bootimg_dtb(board, explicit, require):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--track', choices=('macos', 'ipados'), default='macos',
+                        help='build track whose checkouts are checked (default: macos)')
     parser.add_argument('--check-only', action='store_true', help='fail on BOM instead of stripping it')
     parser.add_argument('--require-dtb', action='store_true', help='a missing/invalid bootimg DTB fails the gate')
     parser.add_argument('--dtb', metavar='FILE', help='validate this DTB only (16GB memory check)')
     args = parser.parse_args()
+
+    global UEFI, ICELAND, UNIXNU, OUT, MEMMAP
+    preset = track_preset(args.track)
+    UEFI, ICELAND, UNIXNU, OUT = (preset['uefi'], preset['device'], preset['unixnu'], preset['out'])
+    MEMMAP = UEFI / 'Platforms/OnePlus/icelandPkg/Library/MemoryMapLib/MemoryMapLib.c'
 
     if args.dtb:
         validate_dtb(Path(args.dtb).expanduser(), 'dtb', strict=True)

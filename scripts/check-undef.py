@@ -28,9 +28,9 @@ from collections import defaultdict
 from pathlib import Path
 
 WS_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_UNIXNU = WS_ROOT / 'checkouts/UniXNU'
-DEFAULT_OUT = DEFAULT_UNIXNU / 'out/iceland/macos-27.3-26C5035r/iceland_macos'
-DEFAULT_TREE = DEFAULT_OUT / 'tree'
+sys.path.insert(0, str(WS_ROOT / 'scripts/checks'))
+from tracks import track_preset  # noqa: E402
+
 ALLOWLIST = WS_ROOT / 'scripts/checks/undef-allowlist.txt'
 COMPILER_HELPERS = {'___chkstk_darwin', '___dso_handle', '__chkstk_darwin'}
 
@@ -110,24 +110,38 @@ def load_allowlist(path):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument('--out', type=Path, default=DEFAULT_OUT)
-    ap.add_argument('--tree', type=Path, default=DEFAULT_TREE)
+    ap.add_argument('--track', choices=('macos', 'ipados'), default='macos',
+                    help='build track whose defaults are used (explicit --out/--tree/--unixnu override)')
+    ap.add_argument('--out', type=Path, default=None)
+    ap.add_argument('--tree', type=Path, default=None)
+    ap.add_argument('--unixnu', type=Path, default=None)
     ap.add_argument('--allowlist', type=Path, default=ALLOWLIST)
     ap.add_argument('archives', nargs='*', help='archives to check (default: all build/*/*.a)')
     args = ap.parse_args()
 
-    out_dir = args.out.resolve()
-    tree = args.tree.resolve()
+    preset = track_preset(args.track)
+    out_dir = (args.out or preset['out']).resolve()
+    tree = (args.tree or preset['out'] / 'tree').resolve()
+    unixnu = (args.unixnu or preset['unixnu']).resolve()
     tree_build = tree / 'build'
     allow = load_allowlist(args.allowlist) | COMPILER_HELPERS
 
+    # GPU userland build trees (Mesa/NativeMetal) also contain .a files, but they are
+    # macOS dylib inputs and must not be validated against the XNU kernel symbol table.
+    def is_kernel_archive(path):
+        try:
+            rel = path.relative_to(tree_build)
+        except ValueError:
+            return False
+        top = rel.parts[0] if rel.parts else ''
+        return not (top.startswith('mesa-') or top.startswith('native-metal-'))
     if args.archives:
         checked = [Path(p).resolve() for p in args.archives]
     else:
-        checked = sorted(p.resolve() for p in tree_build.glob('*/*.a'))
+        checked = sorted(p.resolve() for p in tree_build.glob('*/*.a') if is_kernel_archive(p))
         # Also include nested static libs (e.g. touch/usb sub-archives if any).
         for p in sorted(tree_build.glob('*/*/*.a')):
-            if p.resolve() not in checked:
+            if is_kernel_archive(p) and p.resolve() not in checked:
                 checked.append(p.resolve())
     if not checked:
         print(f'FAIL: no static archives found under {tree_build}', file=sys.stderr)
@@ -138,7 +152,7 @@ def main():
         return 1
 
     # All build archives provide symbols for each other (default check set).
-    all_archives = sorted(p.resolve() for p in tree_build.glob('**/*.a'))
+    all_archives = sorted(p.resolve() for p in tree_build.glob('**/*.a') if is_kernel_archive(p))
     provided = defaultdict(set)
     defined_by_archive = {}
     for arch in all_archives:
@@ -185,7 +199,7 @@ def main():
     export_dirs = [
         tree / '.cache/xnu-work/config',
         tree / 'config',
-        DEFAULT_UNIXNU / 'config',
+        unixnu / 'config',
     ]
     export_alias_count = 0
     for conf_dir in export_dirs:
