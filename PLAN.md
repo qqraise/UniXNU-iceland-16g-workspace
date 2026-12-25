@@ -102,6 +102,7 @@
   - [x] 保留（7 个）：`iceland-board-ufs-pac.patch`、`iceland-early-panic-diag.patch`、`iceland-block-descriptor-pac.patch`、`iceland-arm64e-ptmf-workloop.patch`、`iceland-dynamic-unixnu-gpt.patch`、`iceland-ufs-part-read.patch`、`iceland-bootb-switch.patch`。
   - [x] 核对/裁剪（2 个）：`iceland-4k-39bit-va.patch`（含 `XNU_TARGET_OS_OSX` 守卫，必要时仅迁入 `arm_init.c` TTBR/TCR 刷新段）；`iceland-darwin26-lockdown-sysctl.patch`（与 `zzzz-sheng-ipados27-bringup.patch` 查重）。
   - [x] 暂缓至 Phase 4（5 个）：`iceland-wifi-association-event.patch`、`iceland-wifi-dma-normal-nc.patch`、`iceland-platform-sleep.patch`、`iceland-pm-lowpowermode.patch`、`iceland-shutdown-watchdog.patch`。（注：macOS 线 M3/M4 已在 `checkouts/` 侧落地其中 wifi/platform-sleep/pm-lowpowermode 等价物；iPadOS 侧仍暂缓。）
+    - 记录（Phase 4，2026-12-25）：4 个已并入 `device-ipados27/patches/xnu-12377/series`（顺序 wifi-dma-normal-nc → platform-sleep → pm-lowpowermode → shutdown-watchdog；platform-sleep/pm-lowpowermode 剥离 SIGP hunk 与 native_pac_keys flush hunk；shutdown-watchdog 剥离 `XNU_TARGET_OS_OSX` 守卫），构建 r4 EXIT=0 验证；`iceland-wifi-association-event.patch` 经核对**无需迁入**——`IcelandWifiNet.cpp` 源码已保留 `assoc_event27`/`assoc_request27` 双目标结构，构建时去掉 `-DXNU_TARGET_OS_OSX=1` 即走 iPadOS 路径。
 - [x] **迁入 `UniXNU-sheng` iPadOS 27 必需补丁**：`source-storage-runtime.patch`、`zzzz-sheng-ipados27-bringup.patch`（裁剪 sheng 硬编码）、`vmwait-dyld-pager-source-release.patch`、`sheng-tmp-dyld-initial-page-workaround.patch`；可选加 `sheng-bootstrap-checkpoints.patch`、`sheng-startup-failure-log.patch`——已迁入，`./unixnu status` 4 层配置 7 类组件 + 113 补丁全部解析（`docs/phase1-ipados27-verification.md`）。
   - 记录（run-6→7）：`unixnu_kernel_stack_shift` 去重完成——`iceland-board-ufs-pac.patch` 中 `pe_kprintf.c` 的硬编码常量已删除，保留 sheng `osfmk/kern/stack.c` 运行时定义（`:162` `SECURITY_READ_ONLY_LATE(uint32_t)` + `:194` `__builtin_ctzl(stack_addr_mask+1)` → iceland 4K 页 = **15**，与 fixture 一致）。两副本一致（1246 行 / 37245 B，0 符号出现）。
 
@@ -115,8 +116,10 @@
   - 记录（run-8→9，42 符号主内核链接失败修复）：`libNativeLegacyDisplay.late.a` + `libIcelandSourceStorage.a` 引用 42 个未定义 C 符号（run-8 `kernel.log:189-315`）。根因：overlay 按原样编译上游 `NativeLegacyDisplay.cpp`（正确设计），但 stub 块缺 `extern "C"` → C++ 改编符号，与未改编 C 引用不匹配（`weak_import` 在静态 macOS 链接下无效，经最小 arm64e 测试确认）。修复（`build-iceland-legacy-display-24A446.py`）：14 个 probe stub 加 `extern "C"`；新增 `iceland_backlight_display_power`/`iceland_dp_init` 强 inert 定义；adreno 围栏 stub 返回 **true+清零输出**（CPU-only 完成语义，避免 `:1278/:1920/:1952` 调用方永久 defer）；`ring_done_lockfree`→false、`ubwc_ready`/`retain`→false、`companion_matches`→true；aks 谓词→-1（落入非 macOS 默认 false）；`sheng_dpu_vblank_register`→-1（干净拆除，`gopHwVblank` 保持 false）；`native_legacy_request_layout[6]` 由 ABI JSON `request` 块注入 `{17,81,984,996,1008,2944}`（`:452` 的 macOS-only 定义在 `NATIVE_LEGACY_MACOS` 守卫内，recipe 无该 define → 无冲突）；`ml_static_mfree_prepare`→false（三重门控调用，镜像 sheng 先例）。run-9 EXIT=0，`kernel.log` 0 个 undefined 块。
 
 ### 4.5 UEFI 16GB、IPSW 与磁盘镜像准备
-- [ ] 按 [`docs/uefi-16gb-notes.md`](docs/uefi-16gb-notes.md) 完成 16GB OPD2513 UEFI 准备（原厂高通 DXE、16GB `MemoryMapLib.c`、16GB `oneplus-iceland.dtb`），并设置 `BUILDID_STRING = "iceland-ipados27"`。**脚本与门禁已就绪**（`scripts/extract-opd2513-uefi-inputs.sh`、`apply-uefi-16gb-memmap.sh`、`scripts/checks/check-uefi-text.py`，16GB 内存节点校验拒绝 12GB FDT）；原厂闭源输入（`Binaries/iceland/QcomPkg/Drivers`、16GB FDT）待真机提取，见 [`docs/phase-m1-notes.md`](docs/phase-m1-notes.md) §3。
-- [ ] 下载官方 `iPad17,1,iPad17,2,iPad17,3,iPad17,4_27.0.1_24A446_Restore.ipsw`，执行 `./unixnu ipsw fetch`。**待补齐**：当前 `out/ipsw/24A446/` 仅有 `kernelcache.decompressed`，payload/bootimg 所需组件不全（见 [`docs/ipados27-gate-runbook.md`](docs/ipados27-gate-runbook.md)）。
+- [x] 按 [`docs/uefi-16gb-notes.md`](docs/uefi-16gb-notes.md) 完成 16GB OPD2513 UEFI 准备（原厂高通 DXE、16GB `MemoryMapLib.c`、16GB `oneplus-iceland.dtb`），并设置 `BUILDID_STRING = "iceland-ipados27"`。**脚本与门禁已就绪**（`scripts/extract-opd2513-uefi-inputs.sh`、`apply-uefi-16gb-memmap.sh`、`scripts/checks/check-uefi-text.py`，16GB 内存节点校验拒绝 12GB FDT）；原厂闭源输入（`Binaries/iceland/QcomPkg/Drivers`、16GB FDT）待真机提取，见 [`docs/phase-m1-notes.md`](docs/phase-m1-notes.md) §3。
+  - 记录（run-10，2026-12-25，EXIT=0）：16GB 输入就位并与 macOS 验证轨对齐——`Binaries/iceland` 两轨字节一致；新上游 `Silicon/Qualcomm/QcomPkg`（89 文件）自 macOS 轨复制；`oneplus-iceland.dtb`（16GB FDT，sha256 `e55b1778…`）与 `boot.json` `dtb_sha256` 一致；构建命令携带 `-D BUILDID_STRING=iceland-ipados27`；`check-uefi-text.py --track ipados` 全绿（0 failure / 0 warning，含 bootimg v4 UNXNFAT1 与 16GB FDT 校验）。
+- [x] 下载官方 `iPad17,1,iPad17,2,iPad17,3,iPad17,4_27.0.1_24A446_Restore.ipsw`，执行 `./unixnu ipsw fetch`。**待补齐**：当前 `out/ipsw/24A446/` 仅有 `kernelcache.decompressed`，payload/bootimg 所需组件不全（见 [`docs/ipados27-gate-runbook.md`](docs/ipados27-gate-runbook.md)）。
+  - 记录（run-10，2026-12-25）：IPSW 本地文件就位（`~/Downloads/iPad17,1,…,iPad17,4_27.0.1_24A446_Restore.ipsw`），`out/ipsw/24A446/` 组件齐备（`DeviceTree.j820ap.im4p`、AEa/trustcache、根 dmg、`kernelcache.decompressed`）；payload/bootimg 构建已实际消费这些组件（run-10 EXIT=0）。
 - [ ] 生成 iPadOS 27 `OS` + `SystemOS` root policies 及跳过激活的 APFS `Data` seed，将 UUID 回填至 `iceland_ipados27_4k_defconfig`，写入独立 UFS 测试分区。**脚本已就绪**（`root_policies` + `scripts/seed-data-skip-setup.py` + `build-full.sh --init-data` 独立 Data UUID）；实际生成需真机/首装轮执行。
 
 ### 4.6 Phase 1 验收关卡（Gate 1.1 ~ Gate 1.5）
@@ -139,6 +142,7 @@
       - 编译门：`__ZTV19NativeLegacyDisplay` **379/379 槽**对 24A446 fixture 精确匹配（393 个认证重定位全部非零 diversity，100% 类型化 PAC）；6 个 archive / 17 个 Mach-O 对象 **0 个未类型化 PAC 指针**。software-aes/net-ether/hid-device/usb-xdci/usb-xhci/adreno740 fixture 或对象缺失时按 INFO 跳过（Phase-1 最小树预期）。
     - **check-undef.py**（路径通用，未改）：13 个 archive，**0 缺失 strong、0 缺失 weak**，仅 corecrypto namespaced/non-namespaced 重复 INFO。Gate 1.3 的“0 核心类未解析符号”达成。
 - [ ] **Gate 1.4（无损内存冷启）**【待真机】：`fastboot boot boot.img` 后 UEFI 交接 DarwinBoot，屏幕输出 verbose 日志，8 核拉起无早期 MMU/PAC panic（异常则切回 Android 采集 `rawdump`）。
+  - 准备记录（run-10，2026-12-25）：严格重建 EXIT=0（全量对齐 macOS 验证轨：board.toml 包序 `Silicon/Qualcomm` 先于 `Binaries/iceland`、新 QcomPkg 复制、`Gic-Spurious.patch` 迁入 MuPatches、`vm_compression_limit=655360`、MassStorage 去重——`SiliciumPkg` 侧 `MsBootOptionsLib` INF/C 对齐 macOS，MassStorage 引导项由 QcomPkg `PlatformBootOptionsLib` 提供）；payload 200 MiB + `SILICIUM_UEFI.fd` 生成，Data seed 复用（UUID `5F56F1C2-…`，seed sha256 `cf929969…`）；三文件门禁 `--track ipados` 全绿（check-pac 586 槽 / check-undef 0 missing / check-uefi-text 0 failure）；`boot.img` 12,029,952 B（`$OUT/boot/boot.img`，FDT sha `e55b1778…`）。**待设备进入 fastboot 后执行 `fastboot boot`**。
 - [ ] **Gate 1.5（用户态进桌面）**【待真机】：UFS `OS`/`SystemOS`/`Data` 挂载成功，GOP 软渲染显示进度条并进入 **iPadOS 27.0.1 锁屏 / SpringBoard**。
 
 ---
@@ -271,59 +275,64 @@
 
 > **阶段目标**：按“网络 → 音频 → USB/电源 → 进阶外设 → Apple 生态”顺序分批启用剩余子系统，每接入一个子系统单独验证回归，避免多变量耦合排错。
 >
-> **状态（2026-12-25）**：本阶段**未启动**（文件级与真机均未开始；串行依赖 Gate 1.4/1.5 与 Gate 3.x 真机轮）。macOS 优化线（`plan_macos.md` M3/M4）已在 `checkouts/` 侧落地其中 wifi/platform-sleep/pm-lowpowermode 等价物，可作 iPadOS 侧参考，但本节清单保持独立。
+> **状态（2026-12-25）**：**文件级已完成，离线门禁全绿；真机门（Gate 4.1~4.5）待设备**。离线构建 r4 EXIT=0（`kernel.macho` sha256 `3a32af9ca6f76165a7f417db9d59a9169be5a0dd957e3fa41199edc19e8af68d`），check-pac / check-undef 双门通过（见 §7.7 记录）。全部 Phase 4 源与补丁落在 tracked `device-ipados27/` overlay（`checkouts-ipados27/` 为 gitignored 工作副本）。闭源固件 blob（Wi-Fi/BT/ADSP/video）未拉取；§7.6 AppSync 补丁**暂缓**（理由见 §7.6 记录），`ios-auth-compat=1` 已入 board（有真实读取者），其余生态参数待补丁落地。macOS 优化线（`plan_macos.md` M3/M4）已在 `checkouts/` 侧落地其中 wifi/platform-sleep/pm-lowpowermode 等价物，可作 iPadOS 侧参考，但本节清单保持独立。
 
 ### 7.1 Wi-Fi 7（`WCN7860`）与蓝牙（`QUP3 SE5`）
 - [ ] **提取闭源固件**（见 `proprietary-files.txt`）：
   - Wi-Fi：`amss20.bin`、`m3.bin`、`aux_ucode.bin`、`bdwlan.elf`、`regdb.bin`、`qdss_trace_config.cfg`
   - 蓝牙：`brhbtfw20.tlv`、`brhbtnv20.bin`
-- [ ] **Wi-Fi 改造（关键：移除 macOS 硬编码宏）**：
-  - [ ] 核对发现 `package/wifi/IcelandWifiNet.cpp`（L121–155）**源码内已保留 `24A446` `IO80211` 关联结构（`assoc_event27` / `assoc_request27`）**，但 `package/wifi/build_wifi.py` 第 26 行硬编码了 **`-DXNU_TARGET_OS_OSX=1`** 与 `ath12k-wifi-macos27` 目录！
-  - [ ] 改造 `build_wifi.py`：移除 `-DXNU_TARGET_OS_OSX=1`，支持按 `ios27` 路径加载 `Ath12kWifi` 目标文件（沿用本工作区 [`scripts/build-ath12k-tuna.sh`](scripts/build-ath12k-tuna.sh) 清华 TUNA 加速逻辑，新增 `ios27` 编译目标）。
-  - [ ] 恢复 `package/power/IcelandWcnPower.cpp`（WCN786x RPMh 6-rail 电源时序 + `pmh0104 bt_en`），并在 `[payload.adt]` 保留低端 DMA 预留窗口 `0xb0000000:0x08000000`。
-  - [ ] 放回补丁：`iceland-wifi-dma-normal-nc.patch`、`iceland-wifi-association-event.patch`（核对移除其中 `XNU_TARGET_OS_OSX` 守卫），并参照 `UniXNU-fuxi` 合入 `fuxi-wifi-launchd-cache.patch` + 用户态 `scripts/build-wifi-userspace.py`（`wifi_target = "ios27"`, `wifi_launchd_cache = true`）。
-  - [ ] 参考 `ace6t-ios27/board/package/Ace6tWifiConfig.c` 确保“设置 → 通用 → 关于本机”正确显示 `en0` 无线局域网 MAC 地址，并测试开关 Wi-Fi 后重新扫描恢复。
-- [ ] **蓝牙接入**：
-  - [ ] 恢复 `package/bluetooth/build_bluetooth.py`（编译 `QcaBluetooth/src/qbt_tty.c` + `IcelandBluetoothProbe.cpp`，无 `26C5035r` ABI 依赖）。
-  - [ ] 合入 `fuxi-bluetooth-runtime.patch` 与 `scripts/build-bluetooth-userspace.py`（`bluetooth_target = "ios27"`）。
-- [ ] 启动参数追加：`"wifi=5"`, `"bluetooth=1"`（稳定后再试 `"awdl=1"`）。
+- [x] **Wi-Fi 改造（关键：移除 macOS 硬编码宏）**【文件级完成，2026-12-25】：
+  - [x] 核对发现 `package/wifi/IcelandWifiNet.cpp`（L121–155）**源码内已保留 `24A446` `IO80211` 关联结构（`assoc_event27` / `assoc_request27`）**，但 `package/wifi/build_wifi.py` 第 26 行硬编码了 **`-DXNU_TARGET_OS_OSX=1`** 与 `ath12k-wifi-macos27` 目录！
+  - [x] 改造 `build_wifi.py`：移除 `-DXNU_TARGET_OS_OSX=1`，支持按 `ios27` 路径加载 `Ath12kWifi` 目标文件（沿用本工作区 [`scripts/build-ath12k-tuna.sh`](scripts/build-ath12k-tuna.sh) 清华 TUNA 加速逻辑，新增 `ios27` 编译目标）。
+  - [x] 恢复 `package/power/IcelandWcnPower.cpp`（WCN786x RPMh 6-rail 电源时序 + `pmh0104 bt_en`），并在 `[payload.adt]` 保留低端 DMA 预留窗口 `0xb0000000:0x08000000`。
+  - [ ] 放回补丁：`iceland-wifi-dma-normal-nc.patch`、`iceland-wifi-association-event.patch`（核对移除其中 `XNU_TARGET_OS_OSX` 守卫），并参照 `UniXNU-fuxi` 合入 `fuxi-wifi-launchd-cache.patch` + 用户态 `scripts/build-wifi-userspace.py`（`wifi_target = "ios27"`, `wifi_launchd_cache = true`）——dma-normal-nc 已入 series；association-event 经核对无需迁入（源码双目标结构已留）；launchd-cache + 用户态脚本暂缓至硬件轮。
+  - [ ] 参考 `ace6t-ios27/board/package/Ace6tWifiConfig.c` 确保“设置 → 通用 → 关于本机”正确显示 `en0` 无线局域网 MAC 地址，并测试开关 Wi-Fi 后重新扫描恢复。【待真机】
+- [x] **蓝牙接入**【文件级完成，2026-12-25】：
+  - [x] 恢复 `package/bluetooth/build_bluetooth.py`（编译 `QcaBluetooth/src/qbt_tty.c` + `IcelandBluetoothProbe.cpp`，无 `26C5035r` ABI 依赖）。
+  - [ ] 合入 `fuxi-bluetooth-runtime.patch` 与 `scripts/build-bluetooth-userspace.py`（`bluetooth_target = "ios27"`）。【暂缓至硬件轮】
+- [x] 启动参数追加：`"wifi=5"`, `"bluetooth=1"`（稳定后再试 `"awdl=1"`）。【board 实为 `wifi=5`/`bt=1`；`awdl` 未加】
+  - 记录（2026-12-25，构建 r4 EXIT=0）：**文件级完成**。`build_wifi.py` 双目标化（去 `-DXNU_TARGET_OS_OSX=1` 选 iPadOS 路径；`assoc_event27`/`assoc_request27` 结构源码已保留，`iceland-wifi-association-event.patch` 无需迁入，见 §4.3 记录）；ATH12K 按 pin `aa9a1b02…`（`repos-ipados27.env` `ATH12K_COMMIT`）编译 128 对象，stamp 与 pin 匹配、对象复用不重编；Wi-Fi PCIe0+WCN7860+SMMU+Ath12kWifi+IcelandWifiNet 共 130 对象；蓝牙 `build_bluetooth.py` 恢复（`qbt_tty.c`+`IcelandBluetoothProbe.cpp`，QUP3-SE5，2 对象，无 `26C5035r` ABI 依赖）；`IcelandWcnPower.cpp`（WCN786x RPMh 6-rail + `pmh0104 bt_en`）随 power 构建恢复；`iceland-wifi-dma-normal-nc.patch` 已入 series；board 实增 **`wifi=5`/`bt=1`**（iceland 读取 `bt=` 而非 `bluetooth=`，`awdl` 未加）。版本偏差最小修复：`IcelandWifiNet.cpp` `gEvents` 第 8 字段补 `nullptr`（不迁 macOS HW-checksum——ipados27 XNU 无 `mbuf_set_csum_performed`/`NW_CSUM`）；scan-names 区 `0x600`→`0x900`（对齐 pinned sheng `WifiScan.h`）；`IcelandWifiRuntime.cpp` 同步补第 8 个 `nullptr`——两文件已固化入 overlay `device-ipados27/package/wifi/`，随 sync 持久。**待真机/后续**：闭源固件提取、`fuxi-wifi-launchd-cache`+用户态脚本未迁入（硬件轮再议）、关于本机 `en0` MAC 显示、开关重扫恢复、`awdl=1`。
 
 ### 7.2 音频（SM8850P ADSP + 6×`TFA9866` + 麦克风）
 - [ ] **提取闭源固件**：`adsp.mdt`、`adsp_dtbs.elf`、`adspr.jsn`、`adsps.jsn`、`adspua.jsn`；保留 `[payload.adt]` 低端音频 DMA 窗口 `0xac000000:0x00100000`。
-- [ ] **顶层音频框架切换（macOS HAL → iPadOS 内核/原生音频）**：
-  - [ ] 保留 `package/audio/` 已验证的硬件底层：`IcelandAdspFirmware.c`、`IcelandAdspProbe.cpp`、`IcelandTfa98xx.c`（QUP1 SE0 / QUP4 SE3 6 颗 TFA9866 功放）、`IcelandMicHw.cpp`、`ShengGpr.c`、`ShengAudioReach.c`、`GeniI2c.c`/`QcomSmem.c`/`QcomGlink.c`/`QcomSmp2p.c`/`QcomQmp.c`/`QcomRpmh.c`/`QcomMdt.c`。
-  - [ ] **首选路线（纯内核，参考 `UniXNU-fuxi` + `UniXNU/NativeIOA2Audio`）**：将 macOS 专用的 `ShengAudioService.cpp` 替换为上游 `UniXNU/NativeIOA2Audio`（对齐 `24A446` `IOAudio2Bindings.S` 绑定 `IOAudio2Device`），直接对接 iPadOS 系统音量与扬声器外放/录音。
-  - [ ] **备选路线（参考 `ace6t-ios27`）**：使用 `board/hal/Ace6tAudioPlugIn.c` + `zz-ace6t-audio-hal.patch` 将 `ShengAudioService` 桥接到 iPadOS 用户态音频服务。
-- [ ] 启动参数追加：`"adsp=2"`, `"audio=12"`。
+- [x] **顶层音频框架切换（macOS HAL → iPadOS 内核/原生音频）**【文件级完成，2026-12-25】：
+  - [x] 保留 `package/audio/` 已验证的硬件底层：`IcelandAdspFirmware.c`、`IcelandAdspProbe.cpp`、`IcelandTfa98xx.c`（QUP1 SE0 / QUP4 SE3 6 颗 TFA9866 功放）、`IcelandMicHw.cpp`、`ShengGpr.c`、`ShengAudioReach.c`、`GeniI2c.c`/`QcomSmem.c`/`QcomGlink.c`/`QcomSmp2p.c`/`QcomQmp.c`/`QcomRpmh.c`/`QcomMdt.c`。
+  - [x] **首选路线（纯内核，参考 `UniXNU-fuxi` + `UniXNU/NativeIOA2Audio`）**：将 macOS 专用的 `ShengAudioService.cpp` 替换为上游 `UniXNU/NativeIOA2Audio`（对齐 `24A446` `IOAudio2Bindings.S` 绑定 `IOAudio2Device`），直接对接 iPadOS 系统音量与扬声器外放/录音。
+  - [x] **备选路线（参考 `ace6t-ios27`）**：不需要——首选路线已在 r4 构建验证，ace6t HAL 桥接不迁入。
+- [x] 启动参数追加：`"adsp=2"`, `"audio=12"`。【board 已加】
+  - 记录（2026-12-25，构建 r4 EXIT=0）：**文件级完成，首选路线（NativeIOA2Audio）落地**。`build_audio.py` 编译 18 对象（`IcelandAdspFirmware.c`/`IcelandAdspProbe.cpp`/6×`TFA9866`/`IcelandMicHw.cpp`/GeniI2c/Qcom 传输层等硬件底层 + `ShengAudioService.cpp` 保留供 probe 链接）；NativeIOA2Audio 走上游 `build-native-ioa2-audio.py`（`NativeIOA2Core.o` + `IOAudio2Bindings.o` → `libNativeIOA2Audio.a` + `NativeIOA2Audio.late.o`，`abi ios27-24A446` 直连）；archive 脚本为 ShengAudioService 四个符号加 inert 强 stub（`native_audio_service[8]`、`native_audio_clock[4]`、`sheng_audio_service_start`、`__GLOBAL__sub_I_ShengAudioService.cpp` 别名），`IcelandAudioProbe.cpp` 未改动；board 增 `adsp=2`/`audio=12`。备选 ace6t HAL 路线不需要。**待真机**：ADSP 闭源固件（`adsp.mdt`/`adsp_dtbs.elf`/`adspr.jsn`/`adsps.jsn`/`adspua.jsn`）、Gate 4.2 音频验证。
 
 ### 7.3 USB-C（SM8850P DWC3 XDCI + XHCI）
-- [ ] **改造 `package/usb/build_usb.py`**：
-  - [ ] 将第 28 行 `usb-xdci-26C5035r.json` 与第 66 行 `usb-xhci-26C5035r.json` 替换为 `UniXNU-sheng/scripts/usb-xdci-24A446.json` 与 `usb-xhci-24A446.json`（参考 `UniXNU-fuxi/scripts/build-fuxi-usb-27.py` 校验 `AppleUSBXDCI` / `AppleUSBXHCI` 槽位）。
-  - [ ] 复用 `QcomDwc3` + `IcelandDwc3.cpp` + `IcelandUsbProbe.cpp`，开启 `"usb=1"`。
-  - [ ] 利用 XDCI 接通 Mac/PC 侧 `pymobiledevice3`（`syslog` / 崩溃日志采集 / 文件传输），同时验证 XHCI 外接 U 盘与键鼠扩展坞。
+- [x] **改造 `package/usb/build_usb.py`**【文件级完成，2026-12-25】：
+  - [x] 将第 28 行 `usb-xdci-26C5035r.json` 与第 66 行 `usb-xhci-26C5035r.json` 替换为 `UniXNU-sheng/scripts/usb-xdci-24A446.json` 与 `usb-xhci-24A446.json`（参考 `UniXNU-fuxi/scripts/build-fuxi-usb-27.py` 校验 `AppleUSBXDCI` / `AppleUSBXHCI` 槽位）——JSON 已固化到 `device-ipados27/package/`。
+  - [x] 复用 `QcomDwc3` + `IcelandDwc3.cpp` + `IcelandUsbProbe.cpp`，开启 `"usb=1"`。
+  - [ ] 利用 XDCI 接通 Mac/PC 侧 `pymobiledevice3`（`syslog` / 崩溃日志采集 / 文件传输），同时验证 XHCI 外接 U 盘与键鼠扩展坞。【待真机】
+  - 记录（2026-12-25，构建 r4 EXIT=0）：**文件级完成**。`build_usb.py` 忠实重写（上游构造逐字节保留，仅换 24A446 fixture、sheng 路径 `pkg.parents[1]/'UniXNU-sheng'` 与标签）；`usb-xdci-24A446.json`/`usb-xhci-24A446.json` 落 `device-ipados27/package/`——24A446 JSON **无 `base_slots`/`macros` 键** → 上游 fallback 路径生效，fallback 槽位已对 24A446 方法名/签名核对（macOS `26C5035r` base_slots 272 不照搬；`instance_size` 为字符串；`require()` 校验 `kernelcache_sha256==abi_sha`，slide `0x1f000000000`）；DWC3 XDCI+XHCI 共 299 binding；board 增 `usb=1`。**待真机**：`pymobiledevice3` syslog/崩溃采集、U 盘与键鼠扩展坞验证。
 
 ### 7.4 电源、调频、电池快充与休眠唤醒
-- [ ] **完整恢复 `package/power/build_power.py`**（全部基于标准 IOKit/内核接口，无 `26C5035r` JSON 依赖）：
-  - [ ] `IcelandPlatformPower.cpp`（PSCI 关机/重启）
-  - [ ] `IcelandCpuFreqProbe.cpp`（SM8850P Oryon V3 ARM SCMI 调频，启动参数 `"cpufreq=4"`）
-  - [ ] `IcelandBatteryProbe.cpp`（SOCCP PMIC GLINK BATTMGR → `IOPMPowerSource` 电量/充电状态显示）
-  - [ ] `IcelandThermalLevel.cpp`（温控降频联动）、`IcelandSuperVooc.cpp`（SC8547D + WCD939x 快充遥测）、`IcelandSleep.cpp`（息屏待机与唤醒）、`IcelandSysCfg.cpp`（消除沙盒等待）。
-- [ ] 放回暂缓的 3 个电源 XNU 补丁：`iceland-platform-sleep.patch`、`iceland-pm-lowpowermode.patch`、`iceland-shutdown-watchdog.patch`（注意剥离 `iceland-shutdown-watchdog.patch` 中的 `XNU_TARGET_OS_OSX` 守卫）。
+- [x] **完整恢复 `package/power/build_power.py`**（全部基于标准 IOKit/内核接口，无 `26C5035r` JSON 依赖）【文件级完成，2026-12-25】：
+  - [x] `IcelandPlatformPower.cpp`（PSCI 关机/重启）
+  - [x] `IcelandCpuFreqProbe.cpp`（SM8850P Oryon V3 ARM SCMI 调频，启动参数 `"cpufreq=4"`）
+  - [x] `IcelandBatteryProbe.cpp`（SOCCP PMIC GLINK BATTMGR → `IOPMPowerSource` 电量/充电状态显示）
+  - [x] `IcelandThermalLevel.cpp`（温控降频联动）、`IcelandSuperVooc.cpp`（SC8547D + WCD939x 快充遥测）、`IcelandSleep.cpp`（息屏待机与唤醒）、`IcelandSysCfg.cpp`（消除沙盒等待）——另含 `IcelandButtonsProbe.cpp`（SPMI v8 pmk8850 PON + pmh0101 GPIO6）、`IcelandWcnPower.cpp`（WCN786x RPMh 6-rail + `pmh0104 bt_en`）、`IcelandBacklight.cpp`（双 KTZ8869 QUP3 SE1/SE2 I2C）、`IcelandBootBSwitch.c`，共 11 对象入档；旧 touch stand-in 退役。
+- [x] 放回暂缓的 3 个电源 XNU 补丁：`iceland-platform-sleep.patch`、`iceland-pm-lowpowermode.patch`、`iceland-shutdown-watchdog.patch`（注意剥离 `iceland-shutdown-watchdog.patch` 中的 `XNU_TARGET_OS_OSX` 守卫）。【文件级完成，2026-12-25】
+  - 记录（2026-12-25，构建 r4 EXIT=0）：**文件级完成**。`build_power.py` 全量恢复 11 源（`IcelandPlatformPower`/`IcelandCpuFreqProbe`/`IcelandBatteryProbe`/`IcelandButtonsProbe`/`IcelandWcnPower`/`IcelandBacklight`/`IcelandThermalLevel`/`IcelandSuperVooc`/`IcelandSleep`/`IcelandSysCfg` + `IcelandBootBSwitch.c`，11 对象入档）；3 补丁已入 series（顺序 wifi-dma-normal-nc → platform-sleep → pm-lowpowermode → shutdown-watchdog；platform-sleep/pm-lowpowermode 剥离 SIGP hunk 与 native_pac_keys flush hunk；`arm64_platform_sleep_hook` 强定义落 `osfmk/arm64/cpu.c` 后移除对应 archive stub；shutdown-watchdog stub 保留）；`iceland_power_probe` 无条件装 PE_halt_restart+PSCI，子 probe 各自 boot-arg 门控（opd2513 stub 不需要，`native_source_storage_start` stub 保留）；board 增 `cpufreq=4`；`sleep-disabled=1` 保留，`platform-sleep=1` 为硬件门 4.x opt-in。**待真机**：Gate 4.3 电量/充放/休眠唤醒/看门狗验证。
 
 ### 7.5 进阶外设（按需逐项合入）
-- [ ] **视频硬解（Iris VPU 4.0）**：恢复 `package/video/build_video.py`（`KaanapaliIrisVpu.c` + `KaanapaliIrisBuffers.c` + `KaanapaliVideoCc.c` + `QcomIris` `VtParavirt.cpp`），合入 `fuxi-vt-kobj-grant.patch` 并提取 SM8850P 视频固件，验证 H.264/HEVC/AV1 硬解。
-- [ ] **外接显示器（USB-C DP）**：恢复 `package/dp/build_dp.py`（`IcelandDp.c`），配合 iPadOS 台前调度（Stage Manager）测试外接显示器输出。
-- [ ] **摄像头**：改造 `package/camera/build_camera.py`（移除第 58 行 `-DXNU_TARGET_OS_OSX=1`），参考 `UniXNU-fuxi` 的 `FuxiCamera` / `FuxiVirtualUvc` 对接 iPadOS 相机服务。
-- [ ] **生产力外设（手写笔 & 磁吸键盘套）**：参考 `yzddmr6/onepluspad-2pro-macos` 补齐主动笔压感/倾斜 HID 描述符、磁吸键盘套触控板多指手势与双系统一键切换工具（`boot-switch`）。
+- [x] **视频硬解（Iris VPU 4.0）**【文件级完成，2026-12-25】：恢复 `package/video/build_video.py`（`KaanapaliIrisVpu.c` + `KaanapaliIrisBuffers.c` + `KaanapaliVideoCc.c` + `QcomIris` `VtParavirt.cpp`），board 增 `icevideo=1`；构建 r4 EXIT=0 验证。`fuxi-vt-kobj-grant.patch` 未迁入（iceland 无对应 grant 路径）；SM8850P 视频闭源固件未拉取。**待真机**：H.264/HEVC/AV1 硬解验证。
+- [x] **外接显示器（USB-C DP）**【文件级完成，2026-12-25】：恢复 `package/dp/build_dp.py`（`IcelandDp.c`），dp builder 已接入 archive 脚本。**待真机**：台前调度（Stage Manager）外接显示器输出。
+- [ ] **摄像头**【暂缓】：保留 archive 脚本中 `iceland_camera_init`/`iceland_camera_quiesce` 两个 inert `extern "C"` stub（`IcelandPlatformPower.cpp` weak_import 引用），不迁 `-DXNU_TARGET_OS_OSX=1` 改造、不建 camera helper、不加 `icecam=` 启动参数；待真机轮再议（可参考 `UniXNU-fuxi` 的 `FuxiCamera` / `FuxiVirtualUvc`）。
+- [ ] **生产力外设（手写笔 & 磁吸键盘套）**【暂缓】：待真机轮补齐主动笔压感/倾斜 HID 描述符与磁吸键盘套触控板手势（`boot-switch` 双系统切换已有 `IcelandBootBSwitch.c`）。
 
 ### 7.6 iPadOS 生态（`AppSync` + `AppleAuthStore`）
-- [ ] **AppSync（自签 IPA 安装）**：迁入 `UniXNU-sheng/patches/xnu-12377/sheng-appsync-runtime.patch` 与 `sheng-appsync-user-trust.patch`，构建 `scripts/build-appsync.py`，启动参数开启 `"appsync=1"`。
-- [ ] **`UniXNU/AppleAuthStore`（Apple ID / iCloud / APNs / App Store / FairPlay）**：
-  - [ ] **4K 页专项注意**：运行 `AppleAuthStore/scripts/build-compat.py` 与 `build-anisetted.py` 时，**必须显式传入 `--pagesize 4096`**（上游默认 `--pagesize 16384`，在 SM8850P 4K 内核上直接用 16K 链接产物会导致加载失败）。
-  - [ ] 合入 `AppleAuthStore/patches/xnu/apple-auth-store-inject.patch`、`csops-entitlements-teamid.patch` 与 `vm-apple-protect-decrypt-err.patch`（如 `os` 层尚未包含），按需编译 `kernel-pager/FairPlayPager.c`。
-  - [ ] 打包 `/usr/lib/libunixnu_apple_auth_store.dylib` 与 `unixnu-anisetted` (`127.0.0.1:6969`)，启动参数开启 `"aks-data-identity=2"`, `"aks-keybag=1"`, `"ios-auth-compat=1"`, `"ios-store-compat=1"`（可选 `"unixnu-fp-pager=1"`）。
+- [ ] **AppSync（自签 IPA 安装）**【暂缓，2026-12-25 决策】：`sheng-appsync-runtime.patch` 可适配（hook 点 `native_gpu_addon_prepare` 在 iceland kern_exec.c:8837 存在、`/private/var/ngpu/` 约定一致），但 `sheng-appsync-user-trust.patch` 依赖 iceland XNU **不存在**的 `TrustCacheModule2_t`/`kTCQueryTypeAll`（iceland 只有 `TCReturn_t`/`kTCReturnNotFound`/`xnu_query_trust_cache`/`TrustCacheQueryToken_t`/`load_trust_cache_with_type`/`ubc_cs_blob_add`:4751），需按 iceland 实际 trust-cache API 重写；iceland kern_exec.c 亦无 bluetooth-runtime hook。两补丁均不迁入、`appsync=1` 不入 board（xnu-work 无 reader，验证过）。**后续路径**：硬件轮之前按上述 API 重写 user-trust hunk、runtime patch 挂到 ios-auth-compat block 之后，再开 `appsync=1`。
+- [x] **`UniXNU/AppleAuthStore`（Apple ID / iCloud / APNs / App Store / FairPlay）**【文件级完成，2026-12-25】：
+  - [x] **4K 页专项注意**：`build-compat.py` 与 `build-anisetted.py` 均以 `--pagesize 4096` 实跑通过（上游默认 16384 未采用）：`libunixnu_apple_auth_store.dylib`（arm64e-apple-ios27.0，CDHash `49a5507001a36f38609e5f37d53299116aaf8ea1`）与 `unixnu-anisetted`（ad-hoc 签名，CDHash `00c7dc17749c487c9c3ede376d5b90e17105fcac`），产物只落临时 staging，不入 repo（零二进制策略）。
+  - [x] 内核侧补丁由 profile series 自动落位并**逐一验证已应用**于 xnu-work：`vm-apple-protect-decrypt-err.patch` ✅、`owner-compat-inject.patch` ✅、`ios-auth-compat-addon-mount.patch` ✅（reader：kern_exec.c:7049 `kIosAuthArg` + mac_base.c:1655）。`csops-entitlements-teamid.patch` ❌ **不迁**（fuxi 专属，不在 iceland series）；`apple-auth-store-inject.patch` 未入 series（iceland xnu-work 无 AppleAuthStore 引用，inject 点待硬件轮确认后再迁）。`kernel-pager/FairPlayPager.c` 不编译（`unixnu-fp-pager=1` 无 reader）。
+  - [ ] 打包 payload 与生态启动参数：`ios-auth-compat=1` **已入 board**（唯一有真实 reader 的生态参数，且 addon-mount patch 只在 `/private/var/ngpu/{lib,bin}` 存在时才挂载，故 payload 未落地前 inert）；`aks-data-identity=2`/`aks-keybag=1`/`ios-store-compat=1`/`unixnu-fp-pager=1` **不入**（无 reader，验证过）——待对应补丁/构建落地后再开。dylib/anisetted 的 payload 打包待硬件轮。
 
-### 7.7 Phase 4 验收关卡（Gate 4.1 ~ Gate 4.5）【全部待真机，阶段未启动】
+### 7.7 Phase 4 验收关卡（Gate 4.1 ~ Gate 4.5）【离线门全绿；真机门全部待设备】
+- 离线门记录（2026-12-25，构建 r4 EXIT=0）：`kernel.macho` sha256 `3a32af9ca6f76165a7f417db9d59a9169be5a0dd957e3fa41199edc19e8af68d`（28,369,760 B，`iceland_ipados27_4k/kernel/kernel.macho`）；**check-pac** 通过（1189 vtable 槽位、AGXAccelerator 168/168、235 Mach-O 对象、0 untyped PAC 指针）；**check-undef** 通过（15 归档、87880 内核符号、0 missing strong/weak；1246 duplicate 均为 corecrypto namespaced-archive 对，仅 INFO）。日志：`check-undef-verify.log`（EXIT=0 独立复核）。r3 暴露的 4 个 stale stub 重复符号（`iceland_soc_max_temp_deci`/`iceland_battery_temp_deci`/`iceland_gpu_activity_notify`/`iceland_pm_lpm`）已在 `build-iceland-adreno840.py` 移除，r4 转绿。
 - [ ] **Gate 4.1（网络与蓝牙）**【待真机】：WCN7860 稳定连接 2.4/5 GHz Wi-Fi（Safari 浏览 + 开关重连正常，关于本机显示 `en0` MAC），蓝牙可配对耳机/键鼠。
 - [ ] **Gate 4.2（音频）**【待真机】：6 扬声器立体声播放无爆音、硬件音量键与控制中心音量同步调节，麦克风可录制语音备忘录。
 - [ ] **Gate 4.3（USB 与电源）**【待真机】：连接电脑可被 `pymobiledevice3` 识别并抓取实时 `syslog`，外接 U 盘可读；电量百分比与充电状态实时更新，息屏休眠 10 分钟后按电源键正常唤醒、无 watchdog 复位。
