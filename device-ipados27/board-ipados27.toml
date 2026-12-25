@@ -139,12 +139,10 @@ fd = "Build/icelandPkg/{target}_CLANGPDB/FV/SILICIUM_UEFI.fd"
 # "fastboot boot" cannot freeze the firmware. Applied to Mu_Basecore for the build
 # and reverted afterwards by the unixnu firmware step.
 patches = ["Resources/Patches/iceland-assert-no-halt.patch"]
-submodules = [
-  "Common/Mu",
-  "Common/Mu_OEM_Sample",
-  "Silicium-ACPI",
-  "Silicon/Silicium/OpensslPkg/Library/OpensslLib/openssl",
-]
+# Phase M1: uefi-iceland carries only .gitmodules text (no gitlink entries), so
+# `git submodule update` fails. Its Mu-Silicium dependencies are cloned at pinned
+# commits by setup-workspace-ipados27.sh / apply-m1-fixes.sh instead.
+submodules = []
 packages = [
   "{uefi}",
   "{uefi}/Platforms/OnePlus",
@@ -210,6 +208,10 @@ tools = true
 # rawdump log, the device-verified iceland path). Re-enable only after reserving entry
 # padding in the kernel link layout.
 panic_screen = false
+# The native-only Phase 1 kernel does not build the sheng PMGR bridge
+# (CONFIG_XNU_SHENG_PMGR is off), so disable the symbolic check while keeping
+# pmgr=2 in kernel_args for the payload root contract.
+pmgr_symbol = ""
 # The macOS text_fixups (dyld_shared_cache_arm64e.03 QuartzCore patches) are removed:
 # they target the 26C5035r dyld cache and have no 24A446 counterparts yet.
 # Dual-policy root policies packed by build-iceland-source-storage.py (OS + SystemOS).
@@ -229,6 +231,9 @@ kernel_args = [
   "opd2513-panic-reboot=1",
   "native-source-storage=1",
   "native-ufs-root=1",
+  # Native (--skip-prelink) kernel has no XNU_SHENG_PMGR bridge; satisfy the
+  # payload root contract with the inert argument + empty symbol override.
+  "pmgr=2",
   "data-persist=2",
   "offline-legacy-register=1",
   "offline-legacy-gop=1",
@@ -287,6 +292,9 @@ tool = "scripts/build-boot-runtime.py"
 target = "ios27"
 build = "24A446"
 data_gib = 128
+# Gate 1.4/1.5 first-boot milestone: skip userland Metal addon so the payload
+# build does not pull the userland GPU route before Gate 3.1 decides it.
+gpu_addon = false
 skip_setup = true
 # apfs-boot-shim=1 removed for Phase 1 (native-ufs-root=1 path), so the owner
 # apfs_boot_util addon is not built (macOS-only, docs/reference/configuration.md).
