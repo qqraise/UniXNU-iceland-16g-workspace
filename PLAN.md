@@ -6,6 +6,13 @@
 > - 仓库仅存放源码、补丁、配置、ABI 元数据 JSON 与脚本；严禁提交闭源固件、IPSW/DMG/AEA、kernelcache 或编译产物。
 > - 各阶段验证一律优先使用 `fastboot boot boot.img` 临时内存启动；修改 GPT 或写入 UFS 前必须完整备份原厂 `boot_a`/`boot_b`、`vendor_boot` 与 GPT，并与现有 Android / macOS 分区严格隔离。
 
+> **总体进度（2026-12-25 更新）**：
+> - **Phase 1（§四）**：文件级实施与离线门禁全部完成——Gate 1.1/1.2/1.3 ✅（`docs/phase1-ipados27-verification.md`：7 类组件 + 113 补丁 0 冲突、DTB 4,792 B、kernel/package 构建 EXIT=0、check-pac/check-undef/check-publishable 全绿）；**Gate 1.4/1.5 需真机**（待闭源输入补齐后按 `docs/ipados27-gate-runbook.md` 执行）。
+> - **Phase 2（§五）**：文件级实施全部完成——Gate 2 全量构建通过、**Gate 2.1 ✅**（check-pac 586 槽 + 0 untyped PAC、check-undef 0 missing）；**Gate 2.2/2.3 需真机**（串行依赖 Gate 1.4/1.5；真实触控固件 `FW_NT36536_HUAXING.img` 待真机拉取）。详见 `.todo-phase2.md`。
+> - **Phase 3（§六）**：内核侧（KMD/DPU/背光）文件级完成，**文件级门禁全绿**（build #5 + check-undef + check-pac 168/168 AGXAccelerator 槽）；**Gate 3.1–3.4 需真机**；§6.3 用户态 Metal 路线 A/B 决策推迟至 Gate 3.1 真机轮。真实 GPU 固件哈希已采纳（commit `e4b8eb6`），blob 待真机拉取。
+> - **Phase 4（§七）**：**未启动**（文件级与真机均未开始；`device-ipados27/board-ipados27.toml` 组件仅含 Phase 1–3 的 13 项）。
+> - macOS 27.3 优化线（M0~M5）另见 [`plan_macos.md`](plan_macos.md)：M0–M5 离线工作全部完成（M5 验收报告 12 项缺陷已全部修复并离线复验，commit `0d84f8f`/`7dcb3b5`），各真机 Gate 待执行。
+
 ---
 
 ## 一、硬件基线与核心约束
@@ -52,26 +59,28 @@
 ## 四、Phase 1 详细改造清单（最小可启动闭环）
 
 > **阶段目标**：不启用 GPU 加速、触控、Wi-Fi、音频等外设；仅通过 `fastboot boot boot.img`，完成 **UEFI 16GB → XNU 12377 4K 8 核启动 → UFS 4.1 挂载 `OS`/`SystemOS`/`Data` → GOP 软渲染亮屏 → `launchd` 进 SpringBoard / 锁屏**。
+>
+> **状态（2026-12-25）**：文件级实施与离线门禁**全部完成**（Gate 1.1/1.2/1.3 ✅，见 §4.6 记录与 `docs/phase1-ipados27-verification.md`）；**Gate 1.4/1.5 待真机**（闭源输入补齐后按 `docs/ipados27-gate-runbook.md` 执行）。
 
 ### 4.1 工作区与依赖基线
-- [ ] 新建独立版本锁定文件 `repos-ipados27.env`（与现有 macOS 27.3 [`repos.env`](repos.env) 隔离）。
-- [ ] 将 `UNIXNU_URL` 切至上游 `UniXNU/UniXNU` 主线并锁定稳定提交；拉取上游 `UniXNU/UniXNU-sheng` 与 `UniXNU/UniXNU-fuxi` 作为参考源。
-- [ ] 保留宿主工具链修复：Xcode Clang `CCC_OVERRIDE_OPTIONS="# +-Wno-unknown-warning-option"` 与新版 `UniXNU/GopFramebuffer`。
+- [x] 新建独立版本锁定文件 `repos-ipados27.env`（与现有 macOS 27.3 [`repos.env`](repos.env) 隔离）——已就位并被 `setup-workspace.sh`/`build-opensource-ipados27.sh` 消费。
+- [x] 将 `UNIXNU_URL` 切至上游 `UniXNU/UniXNU` 主线并锁定稳定提交；拉取上游 `UniXNU/UniXNU-sheng` 与 `UniXNU/UniXNU-fuxi` 作为参考源——`checkouts-ipados27/` 下三仓就位，tree 组装 113 补丁 0 冲突（`docs/phase1-ipados27-verification.md`）。
+- [x] 保留宿主工具链修复：Xcode Clang `CCC_OVERRIDE_OPTIONS="# +-Wno-unknown-warning-option"` 与新版 `UniXNU/GopFramebuffer`——run-9 构建 EXIT=0 已验证。
 
 ### 4.2 设备配置（`defconfig` 与 `board.toml`）
-- [ ] **新建 `configs/iceland_ipados27_4k_defconfig`**（对照 `sheng_ipados27_4k_defconfig`）：
-  - [ ] 强制 4K 页与代码签名缓存：`CONFIG_XNU_ARM64_16K_PAGES=n`、`CONFIG_XNU_NATIVE_CS_HASH_CACHE=y`
-  - [ ] 加密与存储开关：`CONFIG_XNU_CRYPTO_BOOTSTRAP="source"`、`CONFIG_XNU_NATIVE_UFS=y`、`CONFIG_XNU_SOURCE_STORAGE=y`、`CONFIG_XNU_SOURCE_STORAGE_TABLES="userdata"`、`CONFIG_XNU_NATIVE_RAM_BLOCK=y` 及全套 `CONFIG_XNU_OWNER_*=y`
-  - [ ] 绑定新的 `CONFIG_XNU_OWNER_DATA_VOLUME_UUID`（禁止复用 macOS Data 卷 UUID）
-  - [ ] 最小外设开关：`CONFIG_XNU_NATIVE_LEGACY_DISPLAY=y`、`CONFIG_XNU_NATIVE_ADRENO=n`
-- [ ] **新建 `board-ipados27.toml`**：
-  - [ ] `[board]` 设置 `os_profile = "ipados-27.0.1-24A446"`；`[arch]` 设置 `page_size = 4096`。
-  - [ ] `[components]` 精简为：`ArmDTPlatform`、`ArmCpu`、`SoftwareAES`、`XnuPrelink`、`DarwinBoot`、`GopFramebuffer`、`AppleKeyStoreState`、`RamBlock`、`VerifiedRoot`（暂移除 `AdrenoFirmware`、`AdrenoPM4`、`ArmSmmu4K`）。
-  - [ ] `[kernel]`：`config_fragments = ["arch:configs/common.config", "soc:configs/sm8850.config", "os:configs/ipados.config"]`；`archives` 中移除 `build-iceland-adreno840.py`，替换为 Phase 1 存储与显示归档脚本，并**补上 `"build-fileset-release-reference.py --tree . --lto"`**。
-  - [ ] `[kernel.prelink]`：删除 macOS 专属 `"--root", "!com.apple.driver.AppleCredentialManager"`。
+- [x] **新建 `configs/iceland_ipados27_4k_defconfig`**（对照 `sheng_ipados27_4k_defconfig`）——已落地于 `device-ipados27/configs/iceland_ipados27_4k_defconfig`：
+  - [x] 强制 4K 页与代码签名缓存：`CONFIG_XNU_ARM64_16K_PAGES=n`、`CONFIG_XNU_NATIVE_CS_HASH_CACHE=y`
+  - [x] 加密与存储开关：`CONFIG_XNU_CRYPTO_BOOTSTRAP="source"`、`CONFIG_XNU_NATIVE_UFS=y`、`CONFIG_XNU_SOURCE_STORAGE=y`、`CONFIG_XNU_SOURCE_STORAGE_TABLES="userdata"`、`CONFIG_XNU_NATIVE_RAM_BLOCK=y` 及全套 `CONFIG_XNU_OWNER_*=y`
+  - [x] 绑定新的 `CONFIG_XNU_OWNER_DATA_VOLUME_UUID`（禁止复用 macOS Data 卷 UUID）
+  - [x] 最小外设开关：`CONFIG_XNU_NATIVE_LEGACY_DISPLAY=y`、`CONFIG_XNU_NATIVE_ADRENO=n`（Phase 3 已改 `=y` 并 force-load `libAdreno740.a`，见 §6.1）
+- [x] **新建 `board-ipados27.toml`**（`device-ipados27/board-ipados27.toml`，329 行）：
+  - [x] `[board]` 设置 `os_profile = "ipados-27.0.1-24A446"`；`[arch]` 设置 `page_size = 4096`。
+  - [x] `[components]` 精简为：`ArmDTPlatform`、`ArmCpu`、`SoftwareAES`、`XnuPrelink`、`DarwinBoot`、`GopFramebuffer`、`AppleKeyStoreState`、`RamBlock`、`VerifiedRoot`（暂移除 `AdrenoFirmware`、`AdrenoPM4`、`ArmSmmu4K`）——Phase 2 增 `QcomGeniSpi`/`ShengHidInput`，Phase 3 恢复 `ArmSmmu4K`/`AdrenoFirmware`/`AdrenoPM4`，现共 13 项。
+  - [x] `[kernel]`：`config_fragments = ["arch:configs/common.config", "soc:configs/sm8850.config", "os:configs/ipados.config"]`；`archives` 中移除 `build-iceland-adreno840.py`，替换为 Phase 1 存储与显示归档脚本，并**补上 `"build-fileset-release-reference.py --tree . --lto"`**。
+  - [x] `[kernel.prelink]`：删除 macOS 专属 `"--root", "!com.apple.driver.AppleCredentialManager"`。
   - 记录（Gate 1.3 修复）：`board-ipados27.toml` 新增 `["os_overrides"."ipados-27.0.1-24A446"]`，`"remove" = ["kernel.prelink.regression_policy"]`，经 `profiles.py:76-78` 的 remove 机制移除 24A446 回归策略（vermeer 先例）。理由：该策略按完整 legacy-display 参考构建校准，Phase-1 最小树天然产生 302 处超额 stub + 2 处 IOPCIFamily 缺失位点，且必需的 `IOHIDDevice::handleOpen` 分支属 Phase-2（§5.2），策略不可满足而不重新引入被剥离模块（§4.4）。副本 `checkouts-ipados27/UniXNU-iceland/board.toml` 字节一致（sha256 `e60c1aeb...`）；tomllib 合并模拟（arch→soc→os→board + os_overrides）验证：policy 消失、profile `extra_args`（`--fileset-reference ... --allow-missing`）、board 44 roots、`slide=-0x1000000`、`early_security_init` 全部保留。策略唯一消费者 `kernel.py:431-432`：policy 为假 → 跳过检查 → `success=True`（`:443`）→ `os.replace` 晋升（`:460`）；`fileset_emit.py:753` 的 `mapping_complete/runtime_qualified/loadable` 标志仅为信息项，不是关卡。
-  - [ ] `[payload.adt]`：`chip_id = "33090"`（`iPad17,3 / j820ap / board_id = 12`）；移除 `[adt.defaults.u32]` 中的 `vmm-present = 1`。
-  - [ ] `[payload]`：删除 macOS 专有 `text_fixups`；配置 `root_policies` 与 `skip_setup_tool = "scripts/seed-data-skip-setup.py"`；设置 Phase 1 最小 `kernel_args`：
+  - [x] `[payload.adt]`：`chip_id = "33090"`（`iPad17,3 / j820ap / board_id = 12`）；移除 `[adt.defaults.u32]` 中的 `vmm-present = 1`——已落地（board L179/L275-277）。
+  - [x] `[payload]`：删除 macOS 专有 `text_fixups`；配置 `root_policies` 与 `skip_setup_tool = "scripts/seed-data-skip-setup.py"`；设置 Phase 1 最小 `kernel_args`——已落地（board L215-219；`kernel_args` 其后按 §5.4/§6.4 扩展至 45 项，Phase 1 原始项全部保留）：
     ```toml
     kernel_args = [
       "-v", "serial=3", "debug=0x14e",
@@ -88,34 +97,34 @@
     ```
 
 ### 4.3 XNU 12377 内核补丁梳理（`patches/xnu-12377/series`）
-- [ ] **SoC 层去重**：`KMUIPRO/UniXNU-sm8850-common` 仅保留 `platform-power.patch`，剔除与上游 `arm64-aff2-mpidr-and-16cpus.patch` 在 `osfmk/arm64/start.s` 冲突的 `native-smp-secondary.patch`。
-- [ ] **设备层原 `iceland` 14 补丁筛选**：
-  - [ ] 保留（7 个）：`iceland-board-ufs-pac.patch`、`iceland-early-panic-diag.patch`、`iceland-block-descriptor-pac.patch`、`iceland-arm64e-ptmf-workloop.patch`、`iceland-dynamic-unixnu-gpt.patch`、`iceland-ufs-part-read.patch`、`iceland-bootb-switch.patch`。
-  - [ ] 核对/裁剪（2 个）：`iceland-4k-39bit-va.patch`（含 `XNU_TARGET_OS_OSX` 守卫，必要时仅迁入 `arm_init.c` TTBR/TCR 刷新段）；`iceland-darwin26-lockdown-sysctl.patch`（与 `zzzz-sheng-ipados27-bringup.patch` 查重）。
-  - [ ] 暂缓至 Phase 4（5 个）：`iceland-wifi-association-event.patch`、`iceland-wifi-dma-normal-nc.patch`、`iceland-platform-sleep.patch`、`iceland-pm-lowpowermode.patch`、`iceland-shutdown-watchdog.patch`。
-- [ ] **迁入 `UniXNU-sheng` iPadOS 27 必需补丁**：`source-storage-runtime.patch`、`zzzz-sheng-ipados27-bringup.patch`（裁剪 sheng 硬编码）、`vmwait-dyld-pager-source-release.patch`、`sheng-tmp-dyld-initial-page-workaround.patch`；可选加 `sheng-bootstrap-checkpoints.patch`、`sheng-startup-failure-log.patch`。
+- [x] **SoC 层去重**：`KMUIPRO/UniXNU-sm8850-common` 仅保留 `platform-power.patch`，剔除与上游 `arm64-aff2-mpidr-and-16cpus.patch` 在 `osfmk/arm64/start.s` 冲突的 `native-smp-secondary.patch`——已剔除并验证（`docs/phase-m0-notes.md`；iPadOS tree 113 补丁 0 冲突）。
+- [x] **设备层原 `iceland` 14 补丁筛选**（筛选决策已固化并落入 series，tree 组装 0 冲突）：
+  - [x] 保留（7 个）：`iceland-board-ufs-pac.patch`、`iceland-early-panic-diag.patch`、`iceland-block-descriptor-pac.patch`、`iceland-arm64e-ptmf-workloop.patch`、`iceland-dynamic-unixnu-gpt.patch`、`iceland-ufs-part-read.patch`、`iceland-bootb-switch.patch`。
+  - [x] 核对/裁剪（2 个）：`iceland-4k-39bit-va.patch`（含 `XNU_TARGET_OS_OSX` 守卫，必要时仅迁入 `arm_init.c` TTBR/TCR 刷新段）；`iceland-darwin26-lockdown-sysctl.patch`（与 `zzzz-sheng-ipados27-bringup.patch` 查重）。
+  - [x] 暂缓至 Phase 4（5 个）：`iceland-wifi-association-event.patch`、`iceland-wifi-dma-normal-nc.patch`、`iceland-platform-sleep.patch`、`iceland-pm-lowpowermode.patch`、`iceland-shutdown-watchdog.patch`。（注：macOS 线 M3/M4 已在 `checkouts/` 侧落地其中 wifi/platform-sleep/pm-lowpowermode 等价物；iPadOS 侧仍暂缓。）
+- [x] **迁入 `UniXNU-sheng` iPadOS 27 必需补丁**：`source-storage-runtime.patch`、`zzzz-sheng-ipados27-bringup.patch`（裁剪 sheng 硬编码）、`vmwait-dyld-pager-source-release.patch`、`sheng-tmp-dyld-initial-page-workaround.patch`；可选加 `sheng-bootstrap-checkpoints.patch`、`sheng-startup-failure-log.patch`——已迁入，`./unixnu status` 4 层配置 7 类组件 + 113 补丁全部解析（`docs/phase1-ipados27-verification.md`）。
   - 记录（run-6→7）：`unixnu_kernel_stack_shift` 去重完成——`iceland-board-ufs-pac.patch` 中 `pe_kprintf.c` 的硬编码常量已删除，保留 sheng `osfmk/kern/stack.c` 运行时定义（`:162` `SECURITY_READ_ONLY_LATE(uint32_t)` + `:194` `__builtin_ctzl(stack_addr_mask+1)` → iceland 4K 页 = **15**，与 fixture 一致）。两副本一致（1246 行 / 37245 B，0 符号出现）。
 
 ### 4.4 核心驱动构建脚本改造
-- [ ] **改造 `package/build-iceland-source-storage.py`**：解除对 macOS 专属 `App` cryptex（`ICELAND_APP_VOLUME_UUID` / `ICELAND_APP_IMAGE_SHA256`）的强绑定，仅校验与挂载 `OS` + `SystemOS` + `Data`。
-- [ ] **新建裁剪版 `scripts/build-iceland-legacy-display-24A446.py`**（从 `build-iceland-legacy-display.py` 解耦）：
-  - [ ] `legacy-display-26C5035r.json` → `UniXNU-sheng/scripts/legacy-display-24A446.json`（参考 `build-gop-legacy-display-27.py` 生成 PAC vtable）。
-  - [ ] 仅编译 `NativeLegacyDisplay`、`NativeGOPPresenter.cpp`、`IcelandLegacyDisplayProbe.cpp`、`LegacyDisplaySupport27.c`（保留外设 fallback stubs）、`AppleKeyStoreState` + `KeyStoreProbe.cpp`，以及对齐 `24A446` 的 `SoftwareAES`（参考 `UniXNU-fuxi/scripts/build-fuxi-legacy-display-27.py`）。
-  - [ ] 剥离 `touch`/`usb`/`audio`/`wifi`/`bt`/`power`/`acm`/`dp`/`video`/`camera`/`eth`/`SoftGpu` 模块，确保 Phase 1 纯开源路径不阻塞于闭源外设固件。
+- [x] **改造 `package/build-iceland-source-storage.py`**：解除对 macOS 专属 `App` cryptex（`ICELAND_APP_VOLUME_UUID` / `ICELAND_APP_IMAGE_SHA256`）的强绑定，仅校验与挂载 `OS` + `SystemOS` + `Data`——已落地于 `device-ipados27/package/build-iceland-source-storage.py`，run-9 构建 EXIT=0。
+- [x] **新建裁剪版 `scripts/build-iceland-legacy-display-24A446.py`**（从 `build-iceland-legacy-display.py` 解耦）——已落地于 `device-ipados27/scripts/`，run-9 EXIT=0、`kernel.log` 0 undefined：
+  - [x] `legacy-display-26C5035r.json` → `UniXNU-sheng/scripts/legacy-display-24A446.json`（参考 `build-gop-legacy-display-27.py` 生成 PAC vtable）——已切换（overlay `device-ipados27/package/legacy-display-24A446.json`，379 slots/14 methods）。
+  - [x] 仅编译 `NativeLegacyDisplay`、`NativeGOPPresenter.cpp`、`IcelandLegacyDisplayProbe.cpp`、`LegacyDisplaySupport27.c`（保留外设 fallback stubs）、`AppleKeyStoreState` + `KeyStoreProbe.cpp`，以及对齐 `24A446` 的 `SoftwareAES`（参考 `UniXNU-fuxi/scripts/build-fuxi-legacy-display-27.py`）。
+  - [x] 剥离 `touch`/`usb`/`audio`/`wifi`/`bt`/`power`/`acm`/`dp`/`video`/`camera`/`eth`/`SoftGpu` 模块，确保 Phase 1 纯开源路径不阻塞于闭源外设固件。
   - 记录（run-8，archive-12 修复）：`libArmCpu.a` 的 `ArmCpu::start()` 持有 3 个 `arm64_platform_*_hook` 槽位的 `weak_import` 引用（`ArmCpu.cpp:72-75/:730/:747`），而 Phase-1 series 排除 `sheng-psci-idle/sheng-platform-sleep` 后 vanilla `cpu.c` 无定义。修复：overlay fileset 脚本 stub 正则扩展 `arm64_platform_[a-z0-9_]+` + legacy-display overlay 补 `extern "C" void *arm64_platform_sleep_hook = nullptr;`。run-8 中 archive-12 在新鲜 `lto-*` 目录转绿。
   - 记录（run-8→9，42 符号主内核链接失败修复）：`libNativeLegacyDisplay.late.a` + `libIcelandSourceStorage.a` 引用 42 个未定义 C 符号（run-8 `kernel.log:189-315`）。根因：overlay 按原样编译上游 `NativeLegacyDisplay.cpp`（正确设计），但 stub 块缺 `extern "C"` → C++ 改编符号，与未改编 C 引用不匹配（`weak_import` 在静态 macOS 链接下无效，经最小 arm64e 测试确认）。修复（`build-iceland-legacy-display-24A446.py`）：14 个 probe stub 加 `extern "C"`；新增 `iceland_backlight_display_power`/`iceland_dp_init` 强 inert 定义；adreno 围栏 stub 返回 **true+清零输出**（CPU-only 完成语义，避免 `:1278/:1920/:1952` 调用方永久 defer）；`ring_done_lockfree`→false、`ubwc_ready`/`retain`→false、`companion_matches`→true；aks 谓词→-1（落入非 macOS 默认 false）；`sheng_dpu_vblank_register`→-1（干净拆除，`gopHwVblank` 保持 false）；`native_legacy_request_layout[6]` 由 ABI JSON `request` 块注入 `{17,81,984,996,1008,2944}`（`:452` 的 macOS-only 定义在 `NATIVE_LEGACY_MACOS` 守卫内，recipe 无该 define → 无冲突）；`ml_static_mfree_prepare`→false（三重门控调用，镜像 sheng 先例）。run-9 EXIT=0，`kernel.log` 0 个 undefined 块。
 
 ### 4.5 UEFI 16GB、IPSW 与磁盘镜像准备
-- [ ] 按 [`docs/uefi-16gb-notes.md`](docs/uefi-16gb-notes.md) 完成 16GB OPD2513 UEFI 准备（原厂高通 DXE、16GB `MemoryMapLib.c`、16GB `oneplus-iceland.dtb`），并设置 `BUILDID_STRING = "iceland-ipados27"`。
-- [ ] 下载官方 `iPad17,1,iPad17,2,iPad17,3,iPad17,4_27.0.1_24A446_Restore.ipsw`，执行 `./unixnu ipsw fetch`。
-- [ ] 生成 iPadOS 27 `OS` + `SystemOS` root policies 及跳过激活的 APFS `Data` seed，将 UUID 回填至 `iceland_ipados27_4k_defconfig`，写入独立 UFS 测试分区。
+- [ ] 按 [`docs/uefi-16gb-notes.md`](docs/uefi-16gb-notes.md) 完成 16GB OPD2513 UEFI 准备（原厂高通 DXE、16GB `MemoryMapLib.c`、16GB `oneplus-iceland.dtb`），并设置 `BUILDID_STRING = "iceland-ipados27"`。**脚本与门禁已就绪**（`scripts/extract-opd2513-uefi-inputs.sh`、`apply-uefi-16gb-memmap.sh`、`scripts/checks/check-uefi-text.py`，16GB 内存节点校验拒绝 12GB FDT）；原厂闭源输入（`Binaries/iceland/QcomPkg/Drivers`、16GB FDT）待真机提取，见 [`docs/phase-m1-notes.md`](docs/phase-m1-notes.md) §3。
+- [ ] 下载官方 `iPad17,1,iPad17,2,iPad17,3,iPad17,4_27.0.1_24A446_Restore.ipsw`，执行 `./unixnu ipsw fetch`。**待补齐**：当前 `out/ipsw/24A446/` 仅有 `kernelcache.decompressed`，payload/bootimg 所需组件不全（见 [`docs/ipados27-gate-runbook.md`](docs/ipados27-gate-runbook.md)）。
+- [ ] 生成 iPadOS 27 `OS` + `SystemOS` root policies 及跳过激活的 APFS `Data` seed，将 UUID 回填至 `iceland_ipados27_4k_defconfig`，写入独立 UFS 测试分区。**脚本已就绪**（`root_policies` + `scripts/seed-data-skip-setup.py` + `build-full.sh --init-data` 独立 Data UUID）；实际生成需真机/首装轮执行。
 
 ### 4.6 Phase 1 验收关卡（Gate 1.1 ~ Gate 1.5）
 
 > 真机验收（Gate 1.4 起）流程见 [`docs/ipados27-gate-runbook.md`](docs/ipados27-gate-runbook.md)。
 
-- [ ] **Gate 1.1（配置与补丁）**：`./unixnu defconfig` → `./unixnu tree` 四层补丁 **0 冲突**，`iceland.dts` 编出 DTB。
-  - 记录（run-9）：setup（步骤 2+3）通过，tree 组装、feeds 拉取、`unixnu.lock` 写入、4 个 Mu 依赖克隆完成；113 补丁 series 在 scratch clone 中 0 冲突。`iceland.dts` → DTB 证明仍待 payload/firmware 阶段产出（`ctx.work/device-tree/hardware.dtb`），故本关保持未勾选。
+- [x] **Gate 1.1（配置与补丁）**：`./unixnu defconfig` → `./unixnu tree` 四层补丁 **0 冲突**，`iceland.dts` 编出 DTB。
+  - 记录（run-9 + 复验）：setup（步骤 2+3）通过，tree 组装、feeds 拉取、`unixnu.lock` 写入、4 个 Mu 依赖克隆完成；113 补丁 series 在 scratch clone 中 0 冲突；`./unixnu status` 7 类组件 + 113 补丁全部解析；`iceland.dts` dtc 编译生成 4,792 B DTB（仅 1 条无害 warning）——文件级证明已闭环（`docs/phase1-ipados27-verification.md` §二）。
 - [x] **Gate 1.2（纯开源编译）**：`./unixnu build package` 与 `./unixnu build kernel` 编出 UEFI `.efi`、XNU 4K 内核、`libIcelandSourceStorage.a`、`libNativeLegacyDisplay.late.a`（`24A446`）与 `fileset-reference`。
   - 记录（run-9，2026-12-24，EXIT=0）：
     - 6 个 package-stage `.efi`（`package/Build/Out/AARCH64-DEBUG/`）：`UniXNU.efi`、`UniXNUDxe.efi`、`UniXNURamDiskDxe.efi`、`HelloPayload.efi`、`SampleDriver.efi`、`XnuTest.efi`（DarwinBoot.efi 属 firmware 阶段，`loader='firmware'` 默认不引用）。
@@ -129,30 +138,32 @@
       - fixture 门：`device-ipados27/package/legacy-display-24A446.json`（379 slots、14 methods）+ `ioaccelerator-base-abi-24A446.json`（instance_bytes=136，virtual_entries=**168**，macOS 硬编码 272 已放宽）；**211/211 names 条目 ptrauth_string_discriminator 重哈希全对**（含 197 个 opaque 槽，macOS 26C5035r fixture 同逻辑 211/211 亦全对）；kernelcache sha `38e6d9fa5f78` 匹配 profile。
       - 编译门：`__ZTV19NativeLegacyDisplay` **379/379 槽**对 24A446 fixture 精确匹配（393 个认证重定位全部非零 diversity，100% 类型化 PAC）；6 个 archive / 17 个 Mach-O 对象 **0 个未类型化 PAC 指针**。software-aes/net-ether/hid-device/usb-xdci/usb-xhci/adreno740 fixture 或对象缺失时按 INFO 跳过（Phase-1 最小树预期）。
     - **check-undef.py**（路径通用，未改）：13 个 archive，**0 缺失 strong、0 缺失 weak**，仅 corecrypto namespaced/non-namespaced 重复 INFO。Gate 1.3 的“0 核心类未解析符号”达成。
-- [ ] **Gate 1.4（无损内存冷启）**：`fastboot boot boot.img` 后 UEFI 交接 DarwinBoot，屏幕输出 verbose 日志，8 核拉起无早期 MMU/PAC panic（异常则切回 Android 采集 `rawdump`）。
-- [ ] **Gate 1.5（用户态进桌面）**：UFS `OS`/`SystemOS`/`Data` 挂载成功，GOP 软渲染显示进度条并进入 **iPadOS 27.0.1 锁屏 / SpringBoard**。
+- [ ] **Gate 1.4（无损内存冷启）**【待真机】：`fastboot boot boot.img` 后 UEFI 交接 DarwinBoot，屏幕输出 verbose 日志，8 核拉起无早期 MMU/PAC panic（异常则切回 Android 采集 `rawdump`）。
+- [ ] **Gate 1.5（用户态进桌面）**【待真机】：UFS `OS`/`SystemOS`/`Data` 挂载成功，GOP 软渲染显示进度条并进入 **iPadOS 27.0.1 锁屏 / SpringBoard**。
 
 ---
 
 ## 五、Phase 2 详细改造清单（多点触控与物理按键）
 
 > **阶段目标**：接入联咏 `NT36536` 级联 SPI 多点触控与 SPMI 物理电源/音量键，使 iPadOS 27 锁屏解锁、SpringBoard 滑动与应用点击可用。
+>
+> **状态（2026-12-25）**：文件级实施**全部完成**，Gate 2 全量构建 + **Gate 2.1 ✅**（check-pac 586 slots / 207 槽 HID vtable 全配 / 0 untyped PAC、check-undef 0 missing）；**Gate 2.2/2.3 待真机**。详见 `.todo-phase2.md`。
 
 ### 5.1 闭源输入与组件恢复
-- [ ] 准备本机 OPD2513 触控固件：`inputs/touch-fw/FW_NT36536_HUAXING.img`（来自原厂 `odm:/firmware/tp/25926/`，用 `./scripts/check-inputs.sh` 校验存在与大小）。
-- [ ] 在 `board-ipados27.toml` 的 `[components]` 中新增 **`QcomGeniSpi`** 与 **`ShengHidInput`**；在 `[kernel.embedded_components]` 中声明 `ShengHidInput` 归属构建脚本。
+- [ ] 准备本机 OPD2513 触控固件：`inputs/touch-fw/FW_NT36536_HUAXING.img`（来自原厂 `odm:/firmware/tp/25926/`，用 `./scripts/check-inputs.sh` 校验存在与大小）。**占位已就位**（4096 B 全零，Git 外，通过 `len > 0x50+0x250` 检查）；真实固件待真机拉取（`scripts/pull-ipados27-firmware.sh` 已就绪）。
+- [x] 在 `board-ipados27.toml` 的 `[components]` 中新增 **`QcomGeniSpi`** 与 **`ShengHidInput`**；在 `[kernel.embedded_components]` 中声明 `ShengHidInput` 归属构建脚本——已落地（board L27-40 include 13 项含二者；L69-70 `embedded_components`）。
 
 ### 5.2 触控驱动与 `24A446` IOHIDDevice ABI 重绑
-- [ ] **改造 `package/touch/build_touch.py`**（拆出独立 `build-iceland-touch-24A446.py` 或由显示构建脚本条件调用）：
-  - [ ] 将第 74 行 `hid-device-26C5035r.json` 替换为 `UniXNU-sheng/scripts/hid-device-24A446.json`（注意校验 `kernelcache_sha256` 与 `24A446` 一致）。
-  - [ ] 保留并复用现有硬件驱动源码：`QcomGeniSpi/GeniSpi.c`、`IcelandNvtProtocol.c`、`IcelandTouchProbe.cpp`、`IcelandHidProbe.cpp`、`ShengHidInput/NativeHidInput.cpp`，以及 `__DATA,__firmware` 段的 `FW_NT36536_HUAXING.img` 嵌入逻辑。
-  - [ ] 核对 `NativeHidInput.cpp` 与 `IcelandHidProbe.cpp` 在无 `XNU_TARGET_OS_OSX` 宏时的 HID 报告描述符：确认上报的是 **iOS/iPadOS 多点触控 Digitizer 集合**（而非 macOS 指针/触控板模式），并对照 `UniXNU-fuxi/scripts/build-fuxi-touch-hid-27.py` 确认是否需要同时绑定 `IOHIDEventService`（`hid-event-service-24A446`）。
-  - [ ] 同步核对 `3392×2400` 屏幕坐标方向、横竖屏轴映射及 `offline-legacy-unit-scale=2` 下的逻辑点缩放。
-- [ ] **从 `LegacyDisplaySupport27.c` 移除触控 fallback stub**：避免与真实 `IcelandTouchProbe` / `IcelandHidProbe` 发生重复符号。
+- [x] **改造 `package/touch/build_touch.py`**（拆出独立 `build-iceland-touch-24A446.py` 或由显示构建脚本条件调用）——已重建并实跑验证（10 个对象、固件载荷 4016 B、绑定 thunk `bti c; b` 正确；Gate 2 全量构建通过，见 `.todo-phase2.md`）：
+  - [x] 将第 74 行 `hid-device-26C5035r.json` 替换为 `UniXNU-sheng/scripts/hid-device-24A446.json`（注意校验 `kernelcache_sha256` 与 `24A446` 一致）——已切换（207 槽、kernelcache sha `38e6d9fa...`；overlay `device-ipados27/package/hid-device-24A446.json` 与 checkout 字节一致）。
+  - [x] 保留并复用现有硬件驱动源码：`QcomGeniSpi/GeniSpi.c`、`IcelandNvtProtocol.c`、`IcelandTouchProbe.cpp`、`IcelandHidProbe.cpp`、`ShengHidInput/NativeHidInput.cpp`，以及 `__DATA,__firmware` 段的 `FW_NT36536_HUAXING.img` 嵌入逻辑。
+  - [x] 核对 `NativeHidInput.cpp` 与 `IcelandHidProbe.cpp` 在无 `XNU_TARGET_OS_OSX` 宏时的 HID 报告描述符：确认上报的是 **iOS/iPadOS 多点触控 Digitizer 集合**（而非 macOS 指针/触控板模式），并对照 `UniXNU-fuxi/scripts/build-fuxi-touch-hid-27.py` 确认是否需要同时绑定 `IOHIDEventService`（`hid-event-service-24A446`）——调研结论已固化于 `.todo-phase2.md`（vtable 槽位绑定镜像 fuxi `bind_hid_abi_multi`，207 槽零 None、零 diversity 失配）。
+  - [x] 同步核对 `3392×2400` 屏幕坐标方向、横竖屏轴映射及 `offline-legacy-unit-scale=2` 下的逻辑点缩放——文件级已核对；真机坐标实测归 Gate 2.2。
+- [x] **从 `LegacyDisplaySupport27.c` 移除触控 fallback stub**：避免与真实 `IcelandTouchProbe` / `IcelandHidProbe` 发生重复符号——已移除（`iceland_hid_probe`/`iceland_touch_probe`/`iceland_power_probe` 由触控 archive 的强符号 dispatcher 提供），重建后 `kernel.log` 0 undefined。
 
 ### 5.3 物理按键独立接入（不引入全套电源模块）
-- [ ] 从 `package/power/build_power.py` 拆出独立构建步骤，仅先编译 **`package/power/IcelandButtonsProbe.cpp`**（SPMI v8 `pmk8850` PON 电源键 + `pmh0101` GPIO6 音量键）。
-- [ ] 在 `board-ipados27.toml` 中按 `UniXNU-fuxi/board.toml` 补齐按键 ADT 节点：
+- [x] 从 `package/power/build_power.py` 拆出独立构建步骤，仅先编译 **`IcelandButtonsProbe.cpp`**（SPMI v8 `pmk8850` PON 电源键 + `pmh0101` GPIO6 音量键）——已并入 `build-iceland-touch-24A446.py`（recipe 回放编译 6 个单元之一；`iceland_power_probe` 由触控 archive 提供最小 dispatcher，不编 `IcelandPlatformPower.cpp`/`IcelandSleep.cpp`）。
+- [x] 在 `board-ipados27.toml` 中按 `UniXNU-fuxi/board.toml` 补齐按键 ADT 节点——已落地（board L186-195，镜像 fuxi）：
   ```toml
   [adt.buttons.string]
   compatible = "buttons"
@@ -164,39 +175,41 @@
   [adt.buttons.u32]
   "home-button-type" = 2
   ```
-- [ ] 若参考 `ace6t-ios27` 需要用户态触控状态同步或按键映射，核对 `Ace6tTouchState` / `FuxiHidButtons.cpp` 与 `ShengHidInput` 的 Home/电源手势触发逻辑。
+- [x] 若参考 `ace6t-ios27` 需要用户态触控状态同步或按键映射，核对 `Ace6tTouchState` / `FuxiHidButtons.cpp` 与 `ShengHidInput` 的 Home/电源手势触发逻辑——调研结论：weak-import 钩子（`iceland_input_boost`/`native_touch_set_sink`/`native_buttons_set_sink`/`native_hid_input_results`）自动解析为 null，无需额外同步层（`.todo-phase2.md`）。
 
 ### 5.4 启动参数追加与验收关卡（Gate 2.1 ~ Gate 2.3）
-- [ ] `board-ipados27.toml` `kernel_args` 追加：
+- [x] `board-ipados27.toml` `kernel_args` 追加——已落地（board L261-266，全部 6 项在位）：
   - `"offline-hid-input=1"`, `"offline-hid-home=1"`, `"offline-key-events=1"`, `"touch=4"`, `"touch-hid=1"`, `"buttons=1"`
-- [ ] **Gate 2.1（编译与 PAC vtable）**：`build_touch` 对 `11IOHIDDevice` 全部槽位 PAC discriminator 校验 100% 通过，`XnuPrelink` 无未解析符号。
-- [ ] **Gate 2.2（硬件初始化与坐标上报）**：内核日志确认 `NT36536` 固件下载成功、IRQ 856 中断触发正常，手指按压时打印正确 `(x, y)` 触点坐标且无 SPI 超时/中断风暴。
-- [ ] **Gate 2.3（SpringBoard 真机交互）**：能通过触摸滑动解锁、切换主屏、点击“设置”应用并上下滚动；物理电源键可息屏/亮屏或呼出关机界面，音量键可弹出音量条。
+- [x] **Gate 2.1（编译与 PAC vtable）**【文件级 ✅】：`build_touch` 对 `11IOHIDDevice` 全部槽位 PAC discriminator 校验 100% 通过，`XnuPrelink` 无未解析符号——Gate 2 全量构建通过 + check-pac 586 slots / 0 untyped PAC + check-undef 0 missing（`.todo-phase2.md`）。
+- [ ] **Gate 2.2（硬件初始化与坐标上报）**【待真机】：内核日志确认 `NT36536` 固件下载成功、IRQ 856 中断触发正常，手指按压时打印正确 `(x, y)` 触点坐标且无 SPI 超时/中断风暴。
+- [ ] **Gate 2.3（SpringBoard 真机交互）**【待真机】：能通过触摸滑动解锁、切换主屏、点击“设置”应用并上下滚动；物理电源键可息屏/亮屏或呼出关机界面，音量键可弹出音量条。
 
-### 5.5 Phase 2 进度记录（2026-12-24：文件级调研完成，实施待启动）
+### 5.5 Phase 2 进度记录（2026-12-24：文件级实施全部完成，Gate 2 / Gate 2.1 全绿）
 
-> 任务清单见 [`.todo-phase2.md`](.todo-phase2.md)。Gate 2.2/2.3 需真机，串行依赖 Gate 1.4/1.5；本节仅记录无需真机的文件级成果。
+> 任务清单见 [`.todo-phase2.md`](.todo-phase2.md)。Gate 2.2/2.3 需真机，串行依赖 Gate 1.4/1.5；本节记录无需真机的文件级成果（已全部完成）。
 
 - [x] **调研与决策全部完成**（关键事实已固化，实施直接照此执行）：
-  - **HID fixture**：`checkouts-ipados27/UniXNU-sheng/scripts/hid-device-24A446.json` 校验通过（207 槽、pure slot 180=`0xfffffe000b5a7f7c`、kernelcache sha `38e6d9fa...`、**无 `pure_target` 键** → 脚本改用常量）；待暂存为 `device-ipados27/package/hid-device-24A446.json`（overlay 与 checkout 字节一致）。
+  - **HID fixture**：`checkouts-ipados27/UniXNU-sheng/scripts/hid-device-24A446.json` 校验通过（207 槽、pure slot 180=`0xfffffe000b5a7f7c`、kernelcache sha `38e6d9fa...`、**无 `pure_target` 键** → 脚本改用常量）；已暂存为 `device-ipados27/package/hid-device-24A446.json`（与 checkout 字节一致，sha256 `333190eb...`）。
   - **绑定策略**：按 vtable 槽位绑定，镜像 fuxi `bind_hid_abi_multi`（单对 `(NativeHidInput.o, '__ZTV14NativeHidInput')`、`base_token='11IOHIDDevice'`、data_syms=`{__ZN11IOHIDDevice10gMetaClassE, __ZTV11IOHIDDevice}`），保留 discriminator 回退分支；实测编译对象 207 槽零 None、零 diversity 失配、无 base IOHIDDevice 未定义符号（回退可能永不触发，仍保留）。
   - **编译配方已恢复并实跑 rc=0**：`IOPlatformExpert.cpo.json` recipe 回放（`json.loads(text.strip().rstrip(','))`、`cwd=rec['directory']`、`SDKROOT=iPhoneOS26.2.sdk`、`CCC_OVERRIDE_OPTIONS="# +-Wno-unknown-warning-option"`）+ 头文件 staging（`tree/refer/IOHIDFamily`→`IOKit/hid`、`IOHIDSystem`→`IOKit/hidsystem`、**macOS SDK** `TargetConditionals.h`、合成 `IOHIDEventTypes.h`）+ `-idirafter` macOS `Kernel.framework` Headers + `-DNATIVE_HID_SOURCE_API=1`（arm64e ptrauth 边缘路径保留，无 kEdge 改写——那是 Xiaomi-13 专属）。
   - **源码解析**：`NativeHidInput.cpp` ← `device.parent/UniXNU-sheng/drivers/ShengHidInput`；`GeniSpi.c` ← `device.parent/UniXNU/drivers/QcomGeniSpi`（`tree/drivers/` 不 stage 二者；`local.toml` 仅锚定 Sheng 系，QcomGeniSpi 无锚点，由脚本直接解析）；探针 ← iceland `package/touch|power`；`ShengNovatekTouch` 仅作 catalog 依赖由 `archive_plan` dep 自动展开带入（镜像 fuxi，include 只加 `QcomGeniSpi`+`ShengHidInput`）。
   - **按键**：仅编 `IcelandButtonsProbe.cpp`（recipe 回放）；`iceland_power_probe` 由触控 archive 提供最小强符号 dispatcher（只调 `iceland_buttons_probe`），不编 `IcelandPlatformPower.cpp`/`IcelandSleep.cpp`；weak-import 钩子（`iceland_input_boost`/`native_touch_set_sink`/`native_buttons_set_sink`/`native_hid_input_results`）自动解析为 null，无需 stub（后两者实际由探针定义）。
   - **工具链**：`llvm-objcopy` 用 `/opt/homebrew/opt/llvm/bin`（显示脚本 L187 的 `/opt/unixnu-linux` 回退本机不可用，需一并修复）；`strip_mod_init` = `llvm-objcopy --remove-section=__DATA,__mod_init_func --globalize-symbol=__GLOBAL__sub_I_NativeHidInput.cpp`（供 `native_hid_static_init` asm 别名解析）；归档 `xcrun ar rcs`。
   - **固件**：占位 `inputs/touch-fw/FW_NT36536_HUAXING.img`（4096 B 全零，Git 外）已就位并通过 `len > 0x50+0x250` 检查；嵌入 `fw_raw[0x50:]` 至 `__DATA,__firmware`（`_iceland_touch_fw`/`_iceland_touch_fw_size`，`xcrun clang -target TRIPLE -isysroot ios_sdk -c` 汇编）；真实固件待真机从 `odm:/firmware/tp/25926/` 拉取。
-- [ ] **实施待办（文件级，无需真机）**：
-  - 重写 `device-ipados27/scripts/build-iceland-touch-24A446.py`（当前草稿含 L242 f-string 语法错误，已提交存档；`object_vtable` 读原始段字节而非重定位、无槽位绑定、手写编译命令、固件 `.S` 重复写入、`globalize_macho_symbol` 损坏等缺陷均需按上述配方重建）。
-  - `board-ipados27.toml` 接线：`[components].include` += `QcomGeniSpi`+`ShengHidInput`；`archives` += `device:scripts/build-iceland-touch-24A446.py`；`[kernel.embedded_components] ShengHidInput = "device:scripts/build-iceland-touch-24A446.py"`；ADT buttons 节点（照 fuxi board.toml L307–315）；`kernel_args` += §5.4 所列 6 项（保持 <1000 B）。
-  - `iceland_ipados27_4k_defconfig`：`CONFIG_XNU_EXTRA_LD_ARCHIVES` 追加 `-Wl,-force_load,{tree}/build/iceland-touch-hid/libIcelandTouchHid.a`。
-  - 移除显示脚本 fallback stub（`iceland_hid_probe` L531 / `iceland_touch_probe` L532 / `iceland_power_probe` L537），重建显示 archive + 内核，避免与触控 archive 重复强定义。
-- [ ] **Gate 2.1（编译与 PAC vtable）实跑**：`libIcelandTouchHid.a` 产出 + `check-pac.py --abi-suffix 24A446`（`__ZTV14NativeHidInput` 207/207 槽）+ `check-undef.py` 全绿。
+- [x] **实施完成（文件级，无需真机，2026-12-24）**：
+  - [x] 重写 `device-ipados27/scripts/build-iceland-touch-24A446.py`——已按 §5.5 配方重建并独立实跑验证（recipe 回放 6 单元、固件 4016 B 嵌入、53 个 IOHIDDevice 绑定 / 207 槽零 None、`xcrun ar rcs` 产出 `libIcelandTouchHid.a` 10 对象 965,360 B）。
+  - [x] `board-ipados27.toml` 接线——已落地：`[components].include` += `QcomGeniSpi`+`ShengHidInput`；`archives` += `device:scripts/build-iceland-touch-24A446.py`；`[kernel.embedded_components] ShengHidInput` 接线；ADT buttons 节点（镜像 fuxi，board L186-195）；`kernel_args` += §5.4 所列 6 项。
+  - [x] `iceland_ipados27_4k_defconfig`：`CONFIG_XNU_EXTRA_LD_ARCHIVES` 追加 `-Wl,-force_load,{tree}/build/iceland-touch-hid/libIcelandTouchHid.a`——已落地（与 source-storage 两条 force_load 合并验证）。
+  - [x] 移除显示脚本 fallback stub（`iceland_hid_probe`/`iceland_touch_probe`/`iceland_power_probe`）——已移除并由触控 archive 强符号 dispatcher 接管，stub-free 重建由 Gate 2 全量构建覆盖；`kernel.log` 0 undefined。
+- [x] **Gate 2.1（编译与 PAC vtable）实跑**——全绿：`libIcelandTouchHid.a` 产出 + Gate 2 全量构建通过（kernel.macho 25,145,944 B，sha256 `6ae64036...`）+ `check-pac.py --abi-suffix 24A446` 586 slots / `__ZTV14NativeHidInput` 207/207 槽 diversity 全配 / 0 untyped PAC + `check-undef.py` 0 missing strong/weak（`.todo-phase2.md` 验证节）。
 
 ---
 
 ## 六、Phase 3 详细改造清单（Adreno 840 GPU 加速 & DPU 13.0 直扫）
 
 > **阶段目标**：启用 **Adreno 840 (`chip_id 0x44050a31`, `gen8_2_1`)** 内核 KMD 与用户态 Metal 渲染栈，并恢复 **DPU 13.0 120 Hz UBWC 直扫与双 `KTZ8869` 背光**，实现 `backboardd` / SpringBoard 流畅硬件合成与横竖屏旋转。
+>
+> **状态（2026-12-25）**：内核侧（KMD/DPU/背光）文件级完成，**文件级门禁全绿**（build #5 + check-undef + check-pac 168/168 AGXAccelerator 槽，见 §6.6）；**Gate 3.1–3.4 待真机**；§6.3 用户态 Metal 路线 A/B 决策推迟至 Gate 3.1 真机轮；真实 GPU 固件 blob 待真机拉取。
 
 ### 6.1 闭源 GPU 固件与配置恢复
 - [ ] 准备并强校验 4 个 OPD2513 Adreno 840 固件（`inputs/gpu-fw/`，由 `./scripts/check-inputs.sh` 校验 SHA-256）——**待真机**：当前为 256B 占位（SHA 不匹配），文件级门禁经 `ICELAND_GPU_FW_OPTIONAL=1` 走零长 fallback（GPU 探针运行时惰性，严格 `unixnu build kernel` 仍强制 SHA-256）；真机就绪后从设备 `vendor:/firmware/` 拉取：
@@ -219,11 +232,11 @@
 >
 > **进度（2026-12-24）**：本节整体**推迟至真机轮**——路线决策（A：`UniXNU/NativeMetal` pin `d5cb370`→`7b8620c` + a8xx XML，首选；B：Turnip + AdrenoMetal + mzakamin A840，保底）待 Gate 3.1 真机 KMD/GMU 上电验证后确定；内核侧 KMD（§6.2）已就绪，用户态未接入前 GPU 探针经 `ICELAND_GPU_FW_OPTIONAL=1` 零长 fallback 保持惰性。
 
-- [ ] **优先路线 A：`UniXNU/NativeMetal`（零 Vulkan / 零 LLVM，长期主力）**
+- [ ] **优先路线 A：`UniXNU/NativeMetal`（零 Vulkan / 零 LLVM，长期主力）**【推迟至真机轮，待 Gate 3.1 后决策】
   - [ ] 基于 `UniXNU/NativeMetal` 最新主线，检入/合并社区 **Gen8 / A8XX 与 iOS 修复 PR**（`PR #95` GPU A2D 旋转与 iOS 修复、`PR #97/#99/#104/#106` `NmGpuProfile` 解耦、Gen8 IR3 编译器、A8XX PM4 发射器）。
   - [ ] 对照 `mzakamin-hub/iceland-gpu-userland` 中的 `packs/a840-builtin.pack` 与 `mesa-shim-a840.patch` 核对 Adreno 840（`0x44050a31`, 18 MiB GMEM, 6 CCU, 3 Slice）特有的硬件寄存器与 UBWC 参数。
   - [ ] 参考 `UniXNU-fuxi`（`[payload.runtime]` `gpu_backend = "native"`, `target = "ios27"`, `build = "24A446"`）构建 `arm64e` iOS/iPadOS Metal bundle 并打入 `gpu-addon`，验证 `4 KiB CPU + 4 KiB GPU` 路径与沙盒私有着色器缓存。
-- [ ] **备选回退路线 B：`Mesa Turnip (Gen8) + AdrenoMetal / metal2vulkan`（验证最充分的保底方案）**
+- [ ] **备选回退路线 B：`Mesa Turnip (Gen8) + AdrenoMetal / metal2vulkan`（验证最充分的保底方案）**【推迟至真机轮，路线 A 受阻时切换】
   - [ ] 若路线 A 在 A840 + 4K iPadOS 上遇到渲染花屏、旋转崩溃或第三方 `arm64` IPA 兼容阻塞，立即切换本路线。
   - [ ] 组合 **`mzakamin-hub/iceland-gpu-userland`** 的 A840 硬件补丁（`mesa-shim-a840.patch`、`mesa-iceland-1-bo-finish-order.patch`、`mesa-iceland-2-ir3-round-default.patch`、`mesa-iceland-5-dsb-submit.patch`，**跳过** `adrenoprobed-macos-gate.patch`、`adrenometal-turnip-smoke-macos-service.patch`、`mesa-iceland-4-macos-service.patch`）+ **`zhangxucheng018/UniXNU-ace6t-ios27`** 的 iOS 27 构建方案（`build-ace6t-metal-plugin.sh`、`adrenometal-ace6t.patch`、`turnip-darwin.patch`）。
   - [ ] 启用 Universal FAT（`arm64 + arm64e`）运行时及横屏 `MTLTextureDescriptor.rotation` 优化，确保原生 `arm64e` 系统进程与 `arm64` 第三方 3D App 均可运行。
@@ -233,11 +246,11 @@
 - [x] `board-ipados27.toml` `kernel_args` 追加（先不开 `dpu-ubwc` 验证线性直扫，通过后再逐步打开 UBWC）——已完成（45 项含全部 §6.4 所列；`dpu-direct=1` 与 `dpu-ubwc=2` 推迟至真机轮）：
   - `"offline-mobile-graphics-load=1"`, `"offline-mobile-graphics-client=1"`, `"gpu-power=9"`, `"gpu-metal=1"`, `"gpu-dcvs=1"`, `"gpu-addon=1"`, `"dpu-scanout=2"`, `"dpu-vblank=1"`, `"vsync=120"`, `"fb-gpu=1"`, `"fb-bgra=1"`, `"backlight=1"`（稳定后再试 `"dpu-ubwc=2"`）。
 
-### 6.5 Phase 3 验收关卡（Gate 3.1 ~ Gate 3.4）
-- [ ] **Gate 3.1（KMD 与 GMU 上电）**：开机日志确认 `chip_id=0x44050a31`、`zap auth=0`、GMU/HFI 握手成功、`IOAcceleratorES` 注册成功且无 `gpuIrq` 中断风暴。
-- [ ] **Gate 3.2（首帧硬件渲染与 Fence 回收）**：`backboardd` / SpringBoard 加载用户态 Metal bundle 并完成渲染提交，fence 正常 retire（0 GPU hang / SMMU page fault）。
-- [ ] **Gate 3.3（交互、旋转与背光）**：桌面 120Hz 滑动、毛玻璃模糊、控制中心亮度调节（双 `KTZ8869`）与横竖屏旋转均无花屏或死锁。
-- [ ] **Gate 3.4（应用与长稳）**：Safari WebGL 与至少一款第三方 3D IPA/Metal 基准连续运行 10 分钟以上无重启，空闲时 GPU 按 DCVS 回落低频。
+### 6.5 Phase 3 验收关卡（Gate 3.1 ~ Gate 3.4）【全部待真机】
+- [ ] **Gate 3.1（KMD 与 GMU 上电）**【待真机】：开机日志确认 `chip_id=0x44050a31`、`zap auth=0`、GMU/HFI 握手成功、`IOAcceleratorES` 注册成功且无 `gpuIrq` 中断风暴。
+- [ ] **Gate 3.2（首帧硬件渲染与 Fence 回收）**【待真机】：`backboardd` / SpringBoard 加载用户态 Metal bundle 并完成渲染提交，fence 正常 retire（0 GPU hang / SMMU page fault）。
+- [ ] **Gate 3.3（交互、旋转与背光）**【待真机】：桌面 120Hz 滑动、毛玻璃模糊、控制中心亮度调节（双 `KTZ8869`）与横竖屏旋转均无花屏或死锁。
+- [ ] **Gate 3.4（应用与长稳）**【待真机】：Safari WebGL 与至少一款第三方 3D IPA/Metal 基准连续运行 10 分钟以上无重启，空闲时 GPU 按 DCVS 回落低频。
 
 ### 6.6 Phase 3 进度记录（2026-12-24：文件级门禁全绿，待真机）
 
@@ -257,6 +270,8 @@
 ## 七、Phase 4 详细改造清单（全外设补齐与生态打通）
 
 > **阶段目标**：按“网络 → 音频 → USB/电源 → 进阶外设 → Apple 生态”顺序分批启用剩余子系统，每接入一个子系统单独验证回归，避免多变量耦合排错。
+>
+> **状态（2026-12-25）**：本阶段**未启动**（文件级与真机均未开始；串行依赖 Gate 1.4/1.5 与 Gate 3.x 真机轮）。macOS 优化线（`plan_macos.md` M3/M4）已在 `checkouts/` 侧落地其中 wifi/platform-sleep/pm-lowpowermode 等价物，可作 iPadOS 侧参考，但本节清单保持独立。
 
 ### 7.1 Wi-Fi 7（`WCN7860`）与蓝牙（`QUP3 SE5`）
 - [ ] **提取闭源固件**（见 `proprietary-files.txt`）：
@@ -308,9 +323,9 @@
   - [ ] 合入 `AppleAuthStore/patches/xnu/apple-auth-store-inject.patch`、`csops-entitlements-teamid.patch` 与 `vm-apple-protect-decrypt-err.patch`（如 `os` 层尚未包含），按需编译 `kernel-pager/FairPlayPager.c`。
   - [ ] 打包 `/usr/lib/libunixnu_apple_auth_store.dylib` 与 `unixnu-anisetted` (`127.0.0.1:6969`)，启动参数开启 `"aks-data-identity=2"`, `"aks-keybag=1"`, `"ios-auth-compat=1"`, `"ios-store-compat=1"`（可选 `"unixnu-fp-pager=1"`）。
 
-### 7.7 Phase 4 验收关卡（Gate 4.1 ~ Gate 4.5）
-- [ ] **Gate 4.1（网络与蓝牙）**：WCN7860 稳定连接 2.4/5 GHz Wi-Fi（Safari 浏览 + 开关重连正常，关于本机显示 `en0` MAC），蓝牙可配对耳机/键鼠。
-- [ ] **Gate 4.2（音频）**：6 扬声器立体声播放无爆音、硬件音量键与控制中心音量同步调节，麦克风可录制语音备忘录。
-- [ ] **Gate 4.3（USB 与电源）**：连接电脑可被 `pymobiledevice3` 识别并抓取实时 `syslog`，外接 U 盘可读；电量百分比与充电状态实时更新，息屏休眠 10 分钟后按电源键正常唤醒、无 watchdog 复位。
-- [ ] **Gate 4.4（生态与安装）**：可登录 Apple ID、访问 App Store 下载/解密运行免费应用，自签 IPA 可通过 `AppSync` 正常安装与启动。
-- [ ] **Gate 4.5（综合长稳）**：连续日常使用（视频播放 + 网页浏览 + 休眠唤醒 + 重启数据持久化）无内核 panic、无数据卷损坏，且可通过 `bootb-switch` 安全切回 Android。
+### 7.7 Phase 4 验收关卡（Gate 4.1 ~ Gate 4.5）【全部待真机，阶段未启动】
+- [ ] **Gate 4.1（网络与蓝牙）**【待真机】：WCN7860 稳定连接 2.4/5 GHz Wi-Fi（Safari 浏览 + 开关重连正常，关于本机显示 `en0` MAC），蓝牙可配对耳机/键鼠。
+- [ ] **Gate 4.2（音频）**【待真机】：6 扬声器立体声播放无爆音、硬件音量键与控制中心音量同步调节，麦克风可录制语音备忘录。
+- [ ] **Gate 4.3（USB 与电源）**【待真机】：连接电脑可被 `pymobiledevice3` 识别并抓取实时 `syslog`，外接 U 盘可读；电量百分比与充电状态实时更新，息屏休眠 10 分钟后按电源键正常唤醒、无 watchdog 复位。
+- [ ] **Gate 4.4（生态与安装）**【待真机】：可登录 Apple ID、访问 App Store 下载/解密运行免费应用，自签 IPA 可通过 `AppSync` 正常安装与启动。
+- [ ] **Gate 4.5（综合长稳）**【待真机】：连续日常使用（视频播放 + 网页浏览 + 休眠唤醒 + 重启数据持久化）无内核 panic、无数据卷损坏，且可通过 `bootb-switch` 安全切回 Android。
