@@ -1,0 +1,132 @@
+--- /dev/null
++++ b/Platforms/OnePlus/icelandPkg/Drivers/OpdWdtProbe/OpdWdtProbe.c
+@@ -0,0 +1,105 @@
++/** @file
++  OPD2513 Gunyah watchdog probe and mitigation.
++
++  The stock XBL leaves Gunyah's watchdog armed when booting a RAM image; the
++  hypervisor watchdog then bites into Qualcomm 900E on OnePlus XBL.  Log the
++  SMCCC status and keep it disabled/pinged while UEFI runs.
++**/
++#include <Uefi.h>
++#include <Library/UefiBootServicesTableLib.h>
++#include <Library/DebugLib.h>
++
++STATIC EFI_EVENT  mWdtTimer;
++STATIC UINT32     mWdtTicks;
++
++STATIC
++UINT64
++OpdSmc2 (
++  IN  UINT64  Fid,
++  IN  UINT64  Arg1,
++  IN  UINT64  Arg2,
++  OUT UINT64  *Ret2 OPTIONAL
++  )
++{
++  register UINT64  X0 __asm__ ("x0") = Fid;
++  register UINT64  X1 __asm__ ("x1") = Arg1;
++  register UINT64  X2 __asm__ ("x2") = Arg2;
++  register UINT64  X3 __asm__ ("x3") = 0;
++
++  __asm__ volatile (
++    "smc #0"
++    : "+r" (X0), "+r" (X1), "+r" (X2), "+r" (X3)
++    :
++    : "memory", "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11",
++      "x12", "x13", "x14", "x15", "x16", "x17"
++    );
++  if (Ret2 != NULL) {
++    *Ret2 = X2;
++  }
++  return X0;
++}
++
++STATIC
++VOID
++EFIAPI
++OpdWdtTimerCb (
++  IN EFI_EVENT  Event,
++  IN VOID       *Context
++  )
++{
++  UINT64  Since = 0;
++  UINT64  Status;
++  UINT64  Disable;
++  UINT64  Ping;
++
++  Status  = OpdSmc2 (0x86000006ULL, 0, 0, &Since);
++  Disable = OpdSmc2 (0x86000005ULL, 2ULL, 0, NULL);
++  Ping    = OpdSmc2 (0x86000007ULL, 0, 0, NULL);
++  if (mWdtTicks == 0) {
++    DEBUG ((
++      DEBUG_ERROR,
++      "OPD2513 GUNYAH_WDT tick status=%lx since=%lx disable=%lx ping=%lx\n",
++      Status,
++      Since,
++      Disable,
++      Ping
++      ));
++  }
++  mWdtTicks++;
++}
++
++EFI_STATUS
++EFIAPI
++OpdWdtProbeEntry (
++  IN EFI_HANDLE        ImageHandle,
++  IN EFI_SYSTEM_TABLE  *SystemTable
++  )
++{
++  UINT64  Since = 0;
++  UINT64  Status;
++  UINT64  Disable;
++  EFI_STATUS  TimerStatus;
++
++  Status  = OpdSmc2 (0x86000006ULL, 0, 0, &Since);
++  Disable = OpdSmc2 (0x86000005ULL, 2ULL, 0, NULL);
++  DEBUG ((
++    DEBUG_ERROR,
++    "OPD2513 GUNYAH_WDT init status=%lx since=%lx disable=%lx\n",
++    Status,
++    Since,
++    Disable
++    ));
++
++  TimerStatus = gBS->CreateEvent (
++                       EVT_TIMER | EVT_NOTIFY_SIGNAL,
++                       TPL_CALLBACK,
++                       OpdWdtTimerCb,
++                       NULL,
++                       &mWdtTimer
++                       );
++  if (!EFI_ERROR (TimerStatus)) {
++    TimerStatus = gBS->SetTimer (mWdtTimer, TimerPeriodic, 20000000ULL);
++  }
++  DEBUG ((DEBUG_ERROR, "OPD2513 GUNYAH_WDT timer setup status=%lx\n", (UINT64)TimerStatus));
++  return EFI_SUCCESS;
++}
+--- /dev/null
++++ b/Platforms/OnePlus/icelandPkg/Drivers/OpdWdtProbe/OpdWdtProbe.inf
+@@ -0,0 +1,21 @@
++[Defines]
++  INF_VERSION                    = 0x00010005
++  BASE_NAME                      = OpdWdtProbe
++  FILE_GUID                      = 3E7A9D61-2C44-4F95-9B8E-5D1C2A7F6B10
++  MODULE_TYPE                    = DXE_DRIVER
++  VERSION_STRING                 = 1.0
++  ENTRY_POINT                    = OpdWdtProbeEntry
++
++[Sources]
++  OpdWdtProbe.c
++
++[Packages]
++  MdePkg/MdePkg.dec
++
++[LibraryClasses]
++  DebugLib
++  UefiDriverEntryPoint
++  UefiBootServicesTableLib
++
++[Depex]
++  TRUE

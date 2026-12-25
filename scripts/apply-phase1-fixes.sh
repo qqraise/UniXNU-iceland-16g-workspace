@@ -2,8 +2,9 @@
 # Phase 1 iPadOS 27.0.1 (24A446) source fixes (idempotent).
 #   1. XnuPrelink: reference-order closeness for compiler/patch-length differences
 #      and reviewed 24A446 symbol identities for the remaining import targets.
-#   2. Sync the tracked device overlay (board/config/package/policy) into the
-#      checkouts-ipados27/UniXNU-iceland clone.
+#   3. Shared OPD2513 hardware boot fixes (payload mailbox + Gunyah watchdog)
+#      applied to checkouts-ipados27/{uefi-iceland,UniXNU}, matching the macOS
+#      track via scripts/apply-shared-boot-fixes.sh.
 set -euo pipefail
 
 WS_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -41,5 +42,8 @@ cp -R "$OVERLAY/configs/." "$ICELAND_DIR/configs/"
 cp -R "$OVERLAY/patches/." "$ICELAND_DIR/patches/"
 cp -R "$OVERLAY/package/." "$ICELAND_DIR/package/"
 cp -R "$OVERLAY/scripts/." "$ICELAND_DIR/scripts/"
+
+echo "==> Phase 1 fix: shared OPD2513 boot transport + watchdog fixes"
+bash "$WS_ROOT/scripts/apply-shared-boot-fixes.sh" "$WS_ROOT/checkouts-ipados27"
 
 echo "==> Phase 1 fixes active"

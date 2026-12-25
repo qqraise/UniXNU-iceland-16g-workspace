@@ -85,8 +85,8 @@ apply_workspace_patch \
   "$ICELAND_DIR" \
   "board-m1-boot-firmware"
 
-echo "==> M1 fix: 16GB DXE_Heap memory map"
-"$WS_ROOT/scripts/apply-uefi-16gb-memmap.sh"
+echo "==> M1 fix: shared OPD2513 boot transport + watchdog fixes"
+bash "$WS_ROOT/scripts/apply-shared-boot-fixes.sh" "$WS_ROOT/checkouts"
 
 echo "==> M1 fix: Mu-Silicium firmware dependencies at pinned commits"
 ensure_uefi_dep "Common/Mu" "$MU_PLUS_URL" "$MU_PLUS_COMMIT"

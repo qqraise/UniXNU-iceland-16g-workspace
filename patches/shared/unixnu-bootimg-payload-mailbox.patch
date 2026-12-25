@@ -1,0 +1,132 @@
+diff --git a/package/UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.c b/package/UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.c
+index fb997ce..ec39008 100644
+--- a/package/UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.c
++++ b/package/UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.c
+@@ -211,7 +211,7 @@ STATIC EFI_BLOCK_IO_PROTOCOL  mBlockIo = {
+ STATIC
+ VOID
+ PublishInitrd (
+-  IN CONST VOID  *Fdt
++  IN CONST VOID  *Fdt OPTIONAL
+   )
+ {
+   EFI_STATUS  Status;
+@@ -224,7 +224,7 @@ PublishInitrd (
+   UINT64      End;
+   EFI_HANDLE  Handle;
+ 
+-  CONST UINT64 *Mailbox = (CONST UINT64 *)(UINTN)0xA70FF000ULL;
++  CONST UINT64 *Mailbox = (CONST UINT64 *)(UINTN)0xC68FF000ULL;
+ 
+   if ((Mailbox[0] == 0x314B44524E584E55ULL) && (Mailbox[1] != 0) &&
+       (Mailbox[2] >= PACKED_HEADER_SIZE) && (Mailbox[2] <= 256ULL * 1024 * 1024) &&
+@@ -234,7 +234,7 @@ PublishInitrd (
+     Start = Mailbox[1];
+     End   = Mailbox[1] + Mailbox[2];
+     DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: using embedded payload mailbox 0x%lx-0x%lx\n", Start, End));
+-  } else {
++  } else if (Fdt != NULL) {
+     Chosen = FdtPathOffset (Fdt, "/chosen");
+     StartProp = (Chosen >= 0) ? FdtGetProp (Fdt, Chosen, "linux,initrd-start", &StartLength) : NULL;
+     EndProp   = (Chosen >= 0) ? FdtGetProp (Fdt, Chosen, "linux,initrd-end", &EndLength) : NULL;
+@@ -247,6 +247,9 @@ PublishInitrd (
+       DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: no initrd in mailbox or /chosen\n"));
+       return;
+     }
++  } else {
++    DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: no valid mailbox and no device tree\n"));
++    return;
+   }
+   if (End <= Start) {
+     DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: empty initrd 0x%lx-0x%lx\n", Start, End));
+@@ -328,9 +331,21 @@ UniXNURamDiskDxeEntry (
+   IN EFI_SYSTEM_TABLE  *SystemTable
+   )
+ {
++  CONST UINT64       *Mailbox = (CONST UINT64 *)(UINTN)0xC68FF000ULL;
+   EFI_HOB_GUID_TYPE  *Hob;
+   UINT64             Dtb;
+ 
++  DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: mailbox magic=0x%lx addr=0x%lx size=0x%lx\n",
++          Mailbox[0], Mailbox[1], Mailbox[2]));
++  if ((Mailbox[0] == 0x314B44524E584E55ULL) && (Mailbox[1] != 0) &&
++      (Mailbox[2] >= PACKED_HEADER_SIZE) && (Mailbox[2] <= 256ULL * 1024 * 1024) &&
++      (Mailbox[1] <= MAX_UINT64 - Mailbox[2]) &&
++      (CompareMem ((CONST VOID *)(UINTN)Mailbox[1], "UNXNFAT1", 8) == 0))
++  {
++    PublishInitrd (NULL);
++    return EFI_SUCCESS;
++  }
++
+   Hob = GetFirstGuidHob (&mEntryArgHobGuid);
+   if (Hob == NULL) {
+     DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: no entry argument HOB\n"));
+diff --git a/scripts/unixnu/bootimg.py b/scripts/unixnu/bootimg.py
+index 748e864..9673219 100644
+--- a/scripts/unixnu/bootimg.py
++++ b/scripts/unixnu/bootimg.py
+@@ -23,14 +23,14 @@ MKBOOTIMG_FLAGS = ('base', 'kernel_offset', 'tags_offset', 'pagesize', 'header_v
+                    'os_patch_level', 'ramdisk_offset', 'second_offset', 'cmdline')
+ 
+ 
+-def compile_shim(uefi, base, size, requires_header, scratch):
++def compile_shim(uefi, base, size, requires_header, scratch, payload_size=0):
+     clang, objcopy, nm = tool('clang'), tool('llvm-objcopy', 'brew install llvm'), tool('llvm-nm', 'brew install llvm')
+     source = uefi / 'BootShim/BootShim.S'
+     if not source.is_file():
+         raise Error(f'{source} missing: --uefi must be a Mu-Silicium checkout')
+     obj = scratch / 'shim.o'
+     run([clang, '--target=aarch64-none-elf', '-c', f'-DFD_BASE={base}', f'-DFD_SIZE={size}',
+-         f'-DREQUIRES_KERNEL_HEADER={int(requires_header)}', source, '-o', obj], capture=True)
++         f'-DREQUIRES_KERNEL_HEADER={int(requires_header)}', f'-DPAYLOAD_SIZE={payload_size}', source, '-o', obj], capture=True)
+     run([objcopy, '-O', 'binary', obj, scratch / 'shim.bin'], capture=True)
+     shim = (scratch / 'shim.bin').read_bytes()
+     symbols = run([nm, '-n', obj], capture=True)
+@@ -94,19 +94,8 @@ def build(ctx, uefi, fd, dtb, ramdisk=None, output=None):
+     compatibility = {}
+     with tempfile.TemporaryDirectory(prefix='unixnu-bootimg-') as scratch_name:
+         scratch = Path(scratch_name)
+-        if template:
+-            shim, firmware, tree, template_image, compatibility = boot_template.prepare(ctx, template, firmware)
+-            image.update(template_image)
+-            log('bootimg: using qualified firmware transport with the current DarwinBoot loader')
+-        else:
+-            shim = compile_shim(uefi, base, size, requires_header, scratch)
+-            if append_dtb:
+-                tree = patch_dtb(Path(dtb).read_bytes(), ctx.board.get('bootimg', {}).get('dtb_node', []), scratch)
+-                if tree[:4] != b'\xd0\x0d\xfe\xed' or struct.unpack_from('>I', tree, 4)[0] != len(tree):
+-                    raise Error('invalid compiled device tree')
+-            else:
+-                tree = b''
+-        combined = shim + firmware
++        # Encode the ramdisk before compiling BootShim: the embedded payload size
++        # is baked into the shim's mailbox write via the PAYLOAD_SIZE define.
+         decoded_size = Path(ramdisk).stat().st_size if ramdisk else 0
+         if ramdisk:
+             ramdisk_path = Path(ramdisk)
+@@ -125,6 +114,25 @@ def build(ctx, uefi, fd, dtb, ramdisk=None, output=None):
+         maximum = image.get('ramdisk_max_bytes')
+         if maximum and ramdisk_path.stat().st_size > maximum:
+             raise Error(f'encoded ramdisk exceeds the board limit of {maximum} bytes')
++        # The embedded transport appends the page-padded payload after BootShim + FD
++        # and BootShim records the padded span in the mailbox, so size it here.
++        embedded = bool(image.get('embed_ramdisk_in_kernel'))
++        payload_size = ramdisk_path.stat().st_size if (embedded and ramdisk_path.stat().st_size) else 0
++        if payload_size:
++            payload_size += (-payload_size) & 0xfff
++        if template:
++            shim, firmware, tree, template_image, compatibility = boot_template.prepare(ctx, template, firmware)
++            image.update(template_image)
++            log('bootimg: using qualified firmware transport with the current DarwinBoot loader')
++        else:
++            shim = compile_shim(uefi, base, size, requires_header, scratch, payload_size)
++            if append_dtb:
++                tree = patch_dtb(Path(dtb).read_bytes(), ctx.board.get('bootimg', {}).get('dtb_node', []), scratch)
++                if tree[:4] != b'\xd0\x0d\xfe\xed' or struct.unpack_from('>I', tree, 4)[0] != len(tree):
++                    raise Error('invalid compiled device tree')
++            else:
++                tree = b''
++        combined = shim + firmware
+         # Optional v4 embedded UNXNFAT1 transport: append the packed payload directly
+         # after BootShim + FD, update ARM64 image_size so ABL copies the full span,
+         # and leave the Android boot v4 ramdisk slot empty.

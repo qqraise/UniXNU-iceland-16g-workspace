@@ -1,0 +1,31 @@
+diff --git a/Platforms/OnePlus/icelandPkg/Include/APRIORI.inc b/Platforms/OnePlus/icelandPkg/Include/APRIORI.inc
+index b966728..598c345 100755
+--- a/Platforms/OnePlus/icelandPkg/Include/APRIORI.inc
++++ b/Platforms/OnePlus/icelandPkg/Include/APRIORI.inc
+@@ -15,7 +15,10 @@ APRIORI DXE {
+   INF Binaries/iceland/QcomPkg/Drivers/VerifiedBootDxe/VerifiedBootDxe.inf
+   INF Binaries/iceland/QcomPkg/Drivers/ShmBridgeDxe/ShmBridgeDxeLA.inf
+   INF MdeModulePkg/Universal/WatchdogTimerDxe/WatchdogTimer.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/QcomWDogDxe/QcomWDogDxe.inf
++  # QcomWDogDxe removed for RAM-boot bring-up: its stock prebuilt PCD arms a
++  # hardware watchdog that expires before handoff and routes to OnePlus 900E.
++  # OPD2513 uses PSCI SYSTEM_RESET and the firmware disables Gunyah WDT instead.
++  #INF Binaries/iceland/QcomPkg/Drivers/QcomWDogDxe/QcomWDogDxe.inf
+ 
+   INF MdeModulePkg/Universal/CapsuleRuntimeDxe/CapsuleRuntimeDxe.inf
+   INF MdeModulePkg/Universal/Variable/RuntimeDxe/VariableRuntimeDxe.inf
+diff --git a/Platforms/OnePlus/icelandPkg/Include/DXE.inc b/Platforms/OnePlus/icelandPkg/Include/DXE.inc
+index 8f766da..e824b87 100755
+--- a/Platforms/OnePlus/icelandPkg/Include/DXE.inc
++++ b/Platforms/OnePlus/icelandPkg/Include/DXE.inc
+@@ -24,7 +24,9 @@
+   INF EmbeddedPkg/RealTimeClockRuntimeDxe/RealTimeClockRuntimeDxe.inf
+   INF EmbeddedPkg/MetronomeDxe/MetronomeDxe.inf
+   INF MdeModulePkg/Universal/HiiDatabaseDxe/HiiDatabaseDxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/QcomWDogDxe/QcomWDogDxe.inf
++  # QcomWDogDxe removed for RAM-boot bring-up (its stock PCD arms a hardware
++  # watchdog that expires before handoff -> OnePlus 900E; PSCI reset is used).
++  #INF Binaries/iceland/QcomPkg/Drivers/QcomWDogDxe/QcomWDogDxe.inf
+   INF ArmPkg/Drivers/ArmGicDxe/ArmGicDxe.inf
+   INF ArmPkg/Drivers/TimerDxe/TimerDxe.inf
+ 

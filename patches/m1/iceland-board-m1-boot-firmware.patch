@@ -2,7 +2,7 @@ diff --git a/board.toml b/board.toml
 index 80d6dab..83ad93b 100644
 --- a/board.toml
 +++ b/board.toml
-@@ -65,15 +65,21 @@ include_dirs = ["soc:dts"]
+@@ -65,19 +65,26 @@ include_dirs = ["soc:dts"]
  config = "iceland"
  dsc = "Platforms/OnePlus/icelandPkg/iceland.dsc"
  fd = "Build/icelandPkg/{target}_CLANGPDB/FV/SILICIUM_UEFI.fd"
@@ -16,7 +16,7 @@ index 80d6dab..83ad93b 100644
 +# log, but the breakpoint/dead-loop exits are removed so vendor TZ/SCM asserts under
 +# "fastboot boot" cannot freeze the firmware. Applied to Mu_Basecore for the build
 +# and reverted afterwards by the unixnu firmware step.
-+patches = ["Resources/Patches/iceland-assert-no-halt.patch"]
++patches = ["Resources/Patches/iceland-assert-no-halt.patch", "Resources/MuPatches/Gic-Spurious.patch"]
 +# Phase M1: uefi-iceland carries only .gitmodules text (no gitlink entries), so
 +# `git submodule update` fails. Its Mu-Silicium dependencies are cloned at pinned
 +# commits by setup-workspace.sh / apply-m1-fixes.sh instead.
@@ -24,12 +24,17 @@ index 80d6dab..83ad93b 100644
  packages = [
    "{uefi}",
    "{uefi}/Platforms/OnePlus",
-+  # Phase M1: the locally extracted Qualcomm DXE tree (QcomPkg.dsc.inc,
-+  # QcomPkg/Extra.fdf.inc and the APRIORI IortDtDxe path resolve through it).
-+  "{uefi}/Binaries/iceland",
    "{tree}/package",
    "{tree}/drivers/DarwinBoot",
    "{edk2}",
+   "{uefi}/Common/Mu",
+   "{uefi}/Common/Mu_OEM_Sample",
+   "{uefi}/Silicon/Qualcomm",
++  # Keep Binaries/iceland AFTER Silicon/Qualcomm so its stale QcomPkg copy cannot
++  # shadow Silicon/Qualcomm/QcomPkg (which defines PcdBuildXblHobs and updated
++  # PlatformPeiLib). Binaries/iceland/QcomPkg/Drivers/* resolves via {uefi}.
++  "{uefi}/Binaries/iceland",
+   "{uefi}/Silicon/Silicium",
 @@ -114,7 +120,13 @@ timeout = 1
  loader = "firmware"
  title = "UniXNU macOS (OPD2513)"
@@ -45,7 +50,18 @@ index 80d6dab..83ad93b 100644
  text_fixups = [
    "dyld_shared_cache_arm64e.03,5de1134,08060037,1f2003d5",
    "dyld_shared_cache_arm64e.03,5b6ce84,8a782036,2a062036",
-@@ -166,3 +178,19 @@ unixnu = "../UniXNU"
+@@ -130,6 +142,10 @@
+   "cs-lazy=1",
+   "boot-payload-release=1",
++  # Cap in-core compressor pool at 2.5 GiB on 4 KiB pages (655360 * 4 KiB, byte parity
++  # with sheng/fuxi 163840 * 16 KiB) so the 7.5 GiB compressor submap + 16 GiB zones fit
++  # alongside the full 13.5 GiB high-DDR physical aperture on the !ARM_LARGE_MEMORY layout.
++  "vm_compression_limit=655360",
+   "use_contiguous_hint=0",
+   "interrupt-masked-debug-mode=0",
+   "sched_preemption_disable_debug_mode=0",
+   "opd2513-panic-reboot=1",
+@@ -166,3 +182,19 @@ unixnu = "../UniXNU"
  
  [package.defconfig]
  "macos-27.3-26C5035r" = "iceland_macos_defconfig"

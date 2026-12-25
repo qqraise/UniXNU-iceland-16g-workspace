@@ -1,0 +1,270 @@
+diff --git a/Platforms/OnePlus/icelandPkg/Include/APRIORI.inc b/Platforms/OnePlus/icelandPkg/Include/APRIORI.inc
+index b966728..0ef7cc2 100755
+--- a/Platforms/OnePlus/icelandPkg/Include/APRIORI.inc
++++ b/Platforms/OnePlus/icelandPkg/Include/APRIORI.inc
+@@ -1,3 +1,40 @@
++!if $(ICELAND_VENDOR_HW) == 0
++APRIORI DXE {
++  INF MdeModulePkg/Core/Dxe/DxeMain.inf
++  INF MdeModulePkg/Universal/PCD/Dxe/Pcd.inf
++  INF MdeModulePkg/Universal/ReportStatusCodeRouter/RuntimeDxe/ReportStatusCodeRouterRuntimeDxe.inf
++  INF MdeModulePkg/Universal/StatusCodeHandler/RuntimeDxe/StatusCodeHandlerRuntimeDxe.inf
++  INF MdeModulePkg/Core/RuntimeDxe/RuntimeDxe.inf
++  INF ArmPkg/Drivers/CpuDxe/CpuDxe.inf
++  INF ArmPkg/Drivers/ArmGicDxe/ArmGicDxe.inf
++  INF EmbeddedPkg/MetronomeDxe/MetronomeDxe.inf
++  INF ArmPkg/Drivers/TimerDxe/TimerDxe.inf
++  INF icelandPkg/Drivers/OpdWdtProbe/OpdWdtProbe.inf
++  INF MdeModulePkg/Universal/ResetSystemRuntimeDxe/ResetSystemRuntimeDxe.inf
++  INF MdeModulePkg/Universal/SecurityStubDxe/SecurityStubDxe.inf
++  INF MdeModulePkg/Universal/WatchdogTimerDxe/WatchdogTimer.inf
++  INF MdeModulePkg/Universal/CapsuleRuntimeDxe/CapsuleRuntimeDxe.inf
++  INF MdeModulePkg/Universal/Variable/RuntimeDxe/VariableRuntimeDxe.inf
++  INF EmbeddedPkg/EmbeddedMonotonicCounter/EmbeddedMonotonicCounter.inf
++  INF EmbeddedPkg/RealTimeClockRuntimeDxe/RealTimeClockRuntimeDxe.inf
++  INF MdeModulePkg/Universal/HiiDatabaseDxe/HiiDatabaseDxe.inf
++  INF MdeModulePkg/Universal/DevicePathDxe/DevicePathDxe.inf
++  INF MdeModulePkg/Universal/Disk/DiskIoDxe/DiskIoDxe.inf
++  INF MdeModulePkg/Universal/Disk/PartitionDxe/PartitionDxe.inf
++  INF MdeModulePkg/Universal/Disk/UnicodeCollation/EnglishDxe/EnglishDxe.inf
++  INF FatPkg/EnhancedFatDxe/Fat.inf
++  INF SiliciumPkg/Drivers/SimpleFbDxe/SimpleFbDxe.inf
++  INF EmbeddedPkg/SimpleTextInOutSerial/SimpleTextInOutSerial.inf
++  INF MdeModulePkg/Universal/PrintDxe/PrintDxe.inf
++  INF MdeModulePkg/Universal/Console/ConPlatformDxe/ConPlatformDxe.inf
++  INF MdeModulePkg/Universal/Console/ConSplitterDxe/ConSplitterDxe.inf
++  INF MdeModulePkg/Universal/Console/GraphicsConsoleDxe/GraphicsConsoleDxe.inf
++  INF UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.inf
++  INF DarwinBootPkg/Driver/DarwinBoot.inf
++  INF UniXNUPkg/Driver/UniXNUDxe/UniXNUDxe.inf
++  INF MdeModulePkg/Universal/BdsDxe/BdsDxe.inf
++}
++!else
+ APRIORI DXE {
+   INF MdeModulePkg/Core/Dxe/DxeMain.inf
+   INF MdeModulePkg/Universal/PCD/Dxe/Pcd.inf
+@@ -10,12 +47,16 @@ APRIORI DXE {
+   INF ArmPkg/Drivers/ArmGicDxe/ArmGicDxe.inf
+   INF EmbeddedPkg/MetronomeDxe/MetronomeDxe.inf
+   INF ArmPkg/Drivers/TimerDxe/TimerDxe.inf
++  INF icelandPkg/Drivers/OpdWdtProbe/OpdWdtProbe.inf
+   INF MdeModulePkg/Core/RuntimeDxe/RuntimeDxe.inf
+   INF MdeModulePkg/Universal/SecurityStubDxe/SecurityStubDxe.inf
+   INF Binaries/iceland/QcomPkg/Drivers/VerifiedBootDxe/VerifiedBootDxe.inf
+   INF Binaries/iceland/QcomPkg/Drivers/ShmBridgeDxe/ShmBridgeDxeLA.inf
+   INF MdeModulePkg/Universal/WatchdogTimerDxe/WatchdogTimer.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/QcomWDogDxe/QcomWDogDxe.inf
++  # QcomWDogDxe removed for RAM-boot bring-up: its stock prebuilt PCD arms a
++  # hardware watchdog that expires before handoff and routes to OnePlus 900E.
++  # OPD2513 uses PSCI SYSTEM_RESET and the firmware disables Gunyah WDT instead.
++  #INF Binaries/iceland/QcomPkg/Drivers/QcomWDogDxe/QcomWDogDxe.inf
+ 
+   INF MdeModulePkg/Universal/CapsuleRuntimeDxe/CapsuleRuntimeDxe.inf
+   INF MdeModulePkg/Universal/Variable/RuntimeDxe/VariableRuntimeDxe.inf
+@@ -92,3 +133,4 @@ APRIORI DXE {
+   INF Binaries/iceland/QcomPkg/Drivers/PILProxyDxe/PILProxyDxe.inf
+   INF Binaries/iceland/QcomPkg/Drivers/SPSSDxe/SPSSDxe.inf
+ }
++!endif
+diff --git a/Platforms/OnePlus/icelandPkg/Include/DXE.inc b/Platforms/OnePlus/icelandPkg/Include/DXE.inc
+index 8f766da..3574ef5 100755
+--- a/Platforms/OnePlus/icelandPkg/Include/DXE.inc
++++ b/Platforms/OnePlus/icelandPkg/Include/DXE.inc
+@@ -1,3 +1,38 @@
++!if $(ICELAND_VENDOR_HW) == 0
++  INF MdeModulePkg/Core/Dxe/DxeMain.inf
++  INF MdeModulePkg/Universal/PCD/Dxe/Pcd.inf
++  INF MdeModulePkg/Universal/ReportStatusCodeRouter/RuntimeDxe/ReportStatusCodeRouterRuntimeDxe.inf
++  INF MdeModulePkg/Universal/StatusCodeHandler/RuntimeDxe/StatusCodeHandlerRuntimeDxe.inf
++  INF ArmPkg/Drivers/CpuDxe/CpuDxe.inf
++  INF MdeModulePkg/Core/RuntimeDxe/RuntimeDxe.inf
++  INF MdeModulePkg/Universal/SecurityStubDxe/SecurityStubDxe.inf
++  INF MdeModulePkg/Universal/WatchdogTimerDxe/WatchdogTimer.inf
++  INF MdeModulePkg/Universal/CapsuleRuntimeDxe/CapsuleRuntimeDxe.inf
++  INF MdeModulePkg/Universal/Variable/RuntimeDxe/VariableRuntimeDxe.inf
++  INF EmbeddedPkg/EmbeddedMonotonicCounter/EmbeddedMonotonicCounter.inf
++  INF MdeModulePkg/Universal/ResetSystemRuntimeDxe/ResetSystemRuntimeDxe.inf
++  INF EmbeddedPkg/RealTimeClockRuntimeDxe/RealTimeClockRuntimeDxe.inf
++  INF EmbeddedPkg/MetronomeDxe/MetronomeDxe.inf
++  INF MdeModulePkg/Universal/HiiDatabaseDxe/HiiDatabaseDxe.inf
++  INF ArmPkg/Drivers/ArmGicDxe/ArmGicDxe.inf
++  INF ArmPkg/Drivers/TimerDxe/TimerDxe.inf
++  INF icelandPkg/Drivers/OpdWdtProbe/OpdWdtProbe.inf
++  INF MdeModulePkg/Universal/DevicePathDxe/DevicePathDxe.inf
++  INF MdeModulePkg/Universal/Disk/DiskIoDxe/DiskIoDxe.inf
++  INF MdeModulePkg/Universal/Disk/PartitionDxe/PartitionDxe.inf
++  INF FatPkg/EnhancedFatDxe/Fat.inf
++  INF MdeModulePkg/Universal/Disk/UnicodeCollation/EnglishDxe/EnglishDxe.inf
++  INF MdeModulePkg/Universal/BdsDxe/BdsDxe.inf
++  INF EmbeddedPkg/SimpleTextInOutSerial/SimpleTextInOutSerial.inf
++  INF MdeModulePkg/Universal/PrintDxe/PrintDxe.inf
++  INF MdeModulePkg/Universal/Console/ConPlatformDxe/ConPlatformDxe.inf
++  INF MdeModulePkg/Universal/Console/ConSplitterDxe/ConSplitterDxe.inf
++  INF MdeModulePkg/Universal/Console/GraphicsConsoleDxe/GraphicsConsoleDxe.inf
++  INF SiliciumPkg/Drivers/SimpleFbDxe/SimpleFbDxe.inf
++  INF MdeModulePkg/Bus/Usb/UsbBusDxe/UsbBusDxe.inf
++  INF MdeModulePkg/Bus/Usb/UsbKbDxe/UsbKbDxe.inf
++  INF MdeModulePkg/Bus/Usb/UsbMassStorageDxe/UsbMassStorageDxe.inf
++!else
+   INF MdeModulePkg/Core/Dxe/DxeMain.inf
+   INF MdeModulePkg/Universal/PCD/Dxe/Pcd.inf
+ 
+@@ -24,9 +59,16 @@
+   INF EmbeddedPkg/RealTimeClockRuntimeDxe/RealTimeClockRuntimeDxe.inf
+   INF EmbeddedPkg/MetronomeDxe/MetronomeDxe.inf
+   INF MdeModulePkg/Universal/HiiDatabaseDxe/HiiDatabaseDxe.inf
+-  INF Binaries/iceland/QcomPkg/Drivers/QcomWDogDxe/QcomWDogDxe.inf
++  # QcomWDogDxe removed for RAM-boot bring-up (its stock PCD arms a hardware
++  # watchdog that expires before handoff -> OnePlus 900E; PSCI reset is used).
++  #INF Binaries/iceland/QcomPkg/Drivers/QcomWDogDxe/QcomWDogDxe.inf
+   INF ArmPkg/Drivers/ArmGicDxe/ArmGicDxe.inf
+   INF ArmPkg/Drivers/TimerDxe/TimerDxe.inf
++  # OpdWdtProbe: disables the OPD2513 SM8850P hardware watchdog (900E crashdump)
++  # before handoff. Must appear here too, not just in APRIORI.inc — the INF lines
++  # in DXE.inc are what actually place the module into the FV/FD; APRIORI only
++  # controls dispatch order.
++  INF icelandPkg/Drivers/OpdWdtProbe/OpdWdtProbe.inf
+ 
+   INF Binaries/iceland/QcomPkg/Drivers/ChipInfoDxe/ChipInfoDxe.inf
+   INF Binaries/iceland/QcomPkg/Drivers/PlatformInfoDxe/PlatformInfoDxe.inf
+@@ -119,3 +161,4 @@
+   INF Binaries/iceland/QcomPkg/Drivers/PILDxe/PILDxe.inf
+   INF Binaries/iceland/QcomPkg/Drivers/PILProxyDxe/PILProxyDxe.inf
+   INF Binaries/iceland/QcomPkg/Drivers/SPSSDxe/SPSSDxe.inf
++!endif
+diff --git a/Platforms/OnePlus/icelandPkg/Library/MemoryMapLib/MemoryMapLib.c b/Platforms/OnePlus/icelandPkg/Library/MemoryMapLib/MemoryMapLib.c
+index 965629d..53d1414 100755
+--- a/Platforms/OnePlus/icelandPkg/Library/MemoryMapLib/MemoryMapLib.c
++++ b/Platforms/OnePlus/icelandPkg/Library/MemoryMapLib/MemoryMapLib.c
+@@ -1,4 +1,4 @@
+-﻿#include <Library/MemoryMapLib.h>
++#include <Library/MemoryMapLib.h>
+ 
+ STATIC
+ EFI_MEMORY_REGION_DESCRIPTOR
+@@ -19,10 +19,12 @@ gMemoryDescriptor[] = {
+   {"PIL_Reserved",       0x8AA00000, 0x1D300000, AddMem, MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN},
+   {"Display_Demura",     0xA7D00000, 0x02C80000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_THROUGH_XN},
+   {"DBI_Dump",           0xAA980000, 0x05770000, NoHob,  MMAP_IO, INITIALIZED, Conv,   UNCACHED_UNBUFFERED_XN},
+-  {"DXE_Heap",           0x8C0000000, 0x10000000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN}, // iceland 12GB: was 16GB-only 0xB00F0000; UEFI heap reclaims 256 MiB of the 9 GiB high window (sheng 12GiB approach)
++  {"DXE_Heap",           0xB00F0000, 0x131A0000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN}, // 16GB+512GB OPD2513 baseline (matches Platforms/OnePlus/infinitiPkg)
++  {"HLOS1",              0xC4800000, 0x02000000, AddMem, SYS_MEM, SYS_MEM_CAP, Reserv, WRITE_BACK_XN},
+   {"FD_Reserved",        0xC6800000, 0x00100000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK},
+   {"UEFI_FD",            0xC6900000, 0x00300000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK},
+   {"UEFI_FD_Reserved",   0xC6C00000, 0x00200000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK},
++  {"CPU_Vectors",        0xC6E00000, 0x00001000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK},
+   {"Info_Blk",           0xC6E01000, 0x00001000, AddMem, SYS_MEM, SYS_MEM_CAP, RtData, WRITE_BACK_XN},
+   {"MMU_PageTables",     0xC6E02000, 0x00003000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK_XN},
+   {"Log_Buffer",         0xC6E05000, 0x00008000, AddMem, SYS_MEM, SYS_MEM_CAP, RtData, WRITE_BACK_XN},
+@@ -35,6 +37,11 @@ gMemoryDescriptor[] = {
+   {"XBL_Ramdump",        0xD7800000, 0x001C0000, AddMem, MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN},
+   {"Global_SYNC",        0xD7A00000, 0x00200000, AddMem, MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN},
+   {"Display_Reserved",   0xFC800000, 0x02B00000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_THROUGH_XN},
++  // 16GB OPD2513 high DRAM banks verified from live /proc/iomem (excluding lcp_dare_region
++  // 0x880000000..0x885FFFFFF and Android/firmware reserved >= 0xBE5878000).
++  {"DRAM_High_0",        0x886000000, 0x29600000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv, WRITE_BACK_XN},
++  {"DRAM_High_1",        0x8B0000000, 0x06400000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv, WRITE_BACK_XN},
++  {"DRAM_High_2",        0x8C0000000, 0x325800000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv, WRITE_BACK_XN},
+ 
+   // Other Memory Regions
+   {"IMEM_Cookie_Base",   0x14680000, 0x00001000, AddDev, MMAP_IO, INITIALIZED, Conv,   NS_DEVICE},
+diff --git a/Platforms/OnePlus/icelandPkg/iceland.dsc b/Platforms/OnePlus/icelandPkg/iceland.dsc
+index f8a3524..df40133 100755
+--- a/Platforms/OnePlus/icelandPkg/iceland.dsc
++++ b/Platforms/OnePlus/icelandPkg/iceland.dsc
+@@ -27,6 +27,12 @@
+   FLASH_DEFINITION               = icelandPkg/iceland.fdf
+   USE_CUSTOM_DISPLAY_DRIVER      = 0
+ 
++  #
++  # 0 = pure open-source EDK2/Mu/Silicium/UniXNU stack (RAM-boot safe).
++  # 1 = include stock vendor Qualcomm DXEs from Binaries/iceland.
++  #
++  ICELAND_VENDOR_HW              = 0
++
+   #
+   # 0 = SM8850-AC
+   # 1 = SM8850-5-AC
+@@ -36,6 +42,9 @@
+ 
+ !include KaanapaliPkg/KaanapaliPkg.dsc.inc
+ 
++[BuildOptions]
++  *_CLANGPDB_AARCH64_CC_FLAGS = -DOPD2513_GUNYAH_WDT_DISABLE=1
++
+ [PcdsFixedAtBuild]
+   #
+   # DDR Memory
+@@ -75,7 +84,12 @@
+   #
+   # Platform PEI
+   #
++  gSiliciumPkgTokenSpaceGuid.PcdFrameBufferFontScale|4
++  gSiliciumPkgTokenSpaceGuid.PcdFrameBufferDelay|5000
+   gQcomPkgTokenSpaceGuid.PcdPlatformType|"LA"
++!if $(ICELAND_VENDOR_HW) == 0
++  gQcomPkgTokenSpaceGuid.PcdBuildXblHobs|FALSE
++!endif
+ 
+ [LibraryClasses]
+   #
+@@ -88,6 +102,12 @@
+   #
+   ConfigurationMapLib|icelandPkg/Library/ConfigurationMapLib/ConfigurationMapLib.inf
+ 
++!if $(ICELAND_VENDOR_HW) == 0
++  DeviceBootManagerLib|SiliciumNullPkg/Library/PlatformBootManagerLibNull/PlatformBootManagerLibNull.inf
++  RamManagerLib|SiliciumNullPkg/Library/RamManagerLibNull/RamManagerLibNull.inf
++  SmBiosTableLib|SiliciumNullPkg/Library/SmBiosTableLibNull/SmBiosTableLibNull.inf
++!endif
++
+   #
+   # UniXNU firmware integration (docs/zh/porting/uefi-firmware.md "必需的集成")
+   # UniXNURamDiskDxe needs FdtLib + HobLib; the UniXNU application needs UniXNULib.
+@@ -106,6 +126,11 @@
+   UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.inf
+   DarwinBootPkg/Driver/DarwinBoot.inf
+ 
++  #
++  # OPD2513 Gunyah watchdog probe/disable (XBL-armed watchdog -> 900E)
++  #
++  icelandPkg/Drivers/OpdWdtProbe/OpdWdtProbe.inf
++
+   #
+   # ACPI Tables
+   #
+diff --git a/Platforms/OnePlus/icelandPkg/iceland.fdf b/Platforms/OnePlus/icelandPkg/iceland.fdf
+index 2cb97cb..bbe239f 100755
+--- a/Platforms/OnePlus/icelandPkg/iceland.fdf
++++ b/Platforms/OnePlus/icelandPkg/iceland.fdf
+@@ -81,10 +81,14 @@ READ_LOCK_STATUS   = TRUE
+ 
+   !include Include/APRIORI.inc
+   !include Include/DXE.inc
++!if $(ICELAND_VENDOR_HW) == 1
+   !include Include/RAW.inc
++!endif
+ 
++!if $(ICELAND_VENDOR_HW) == 1
+   # RAM Manager
+   INF SiliciumPkg/Drivers/RamManagerDxe/RamManagerDxe.inf
++!endif
+ 
+   # SmBios
+   INF MdeModulePkg/Universal/SmbiosDxe/SmbiosDxe.inf
+@@ -95,6 +99,7 @@ READ_LOCK_STATUS   = TRUE
+   #INF MdeModulePkg/Universal/Acpi/AcpiPlatformDxe/AcpiPlatformDxe.inf
+   #INF RuleOverride = ACPITABLE iceland/AcpiTables.inf
+ 
++!if $(ICELAND_VENDOR_HW) == 1
+   # IORT DT
+   INF QcomPkg/Drivers/IortDtDxe/IortDtDxe.inf
+ 
+@@ -104,6 +109,7 @@ READ_LOCK_STATUS   = TRUE
+     SECTION RAW = icelandPkg/FdtBlob/oneplus-iceland.dtb
+     SECTION UI = "DeviceTreeBlob"
+   }
++!endif
+ 
+   # UniXNU boot manager, its Boot#### registrar, the XNU loader and the payload ramdisk driver
+   INF UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.inf
