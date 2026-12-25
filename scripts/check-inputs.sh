@@ -33,10 +33,10 @@ check_sha() {
 }
 
 echo "=== 1. Adreno 840 GPU Firmware (vendor:/firmware/) ==="
-check_sha "$GPU_DIR/gen80200_gmu.bin" "7e2f9381dbae6ba3eda632e51e07377a90a9549e2e164a033255ab4ecd431ba8" "gen80200_gmu.bin"
+check_sha "$GPU_DIR/gen80200_gmu.bin" "259c6a9f3b59333da4d99a966dc313853b571989b35022464ceb38e9aaef4e8c" "gen80200_gmu.bin"
 check_sha "$GPU_DIR/gen80200_sqe.fw"  "1f1c7bae8050a9910902ec42b3d741ff3a68bc21114dea966a502ade2a9b606d" "gen80200_sqe.fw"
 check_sha "$GPU_DIR/gen80200_aqe.fw"  "ed7916ca84e663d63fa94b0d40cc8c222e362e6cff860c539a8cca30d3721b68" "gen80200_aqe.fw"
-check_sha "$GPU_DIR/gen80200_zap.mbn" "36ed0f27e04909bc961286041ae918fbf9f81e7d88381b6b87a1a3ccf12cb862" "gen80200_zap.mbn"
+check_sha "$GPU_DIR/gen80200_zap.mbn" "752d1e45a472b648a7cf20945dbb75b2ea38ed249b2f40f5e5c3f4adf06cbb7e" "gen80200_zap.mbn"
 
 echo ""
 echo "=== 2. Touch Firmware (odm:/firmware/tp/25926/) ==="
