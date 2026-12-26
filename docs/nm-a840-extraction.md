@@ -69,15 +69,23 @@ A840 内容的来源提交（`e6fc480..pr97` 共 28 个提交）：
 
 **0006 验证记录**（均实测通过，纯净 `0f2855a` 临时工作树上执行）：`git apply --check` + `git apply` 干净套用；stub 模式 `cabi.cpp`/`air_cache.cpp` 编译（`-Wall -Wextra -Werror`）绿；offline 套件链接运行 `[PASS] offline_profiles_pvtmem_and_cache_keys`、`failures=0`（含新增 A840 拒绝检查；链接期 harness stub 仅提供 `compile_air_entry_to_ir3` 返回 `BACKEND_UNAVAILABLE`，**不属交付物**）；头文件 6 条 `_Static_assert`（740/750/830/840 ID + CABI v6 不变 + `UBO_DIV_SPECS` 不变）全绿。
 
+### 3.1d ffi iceland 识别契约测试（`0007`，ffi `lib.rs` 草稿收口，2026-12-26）
+
+**草稿不可直接套用的原因**：`draft-hunks/rust__native-metal-v2-ffi__src__lib.rs.patch`（19 hunk，3053 行）是 `7b8620c→pr97` 的跨基线重写（blob 核验：基 `662199a`=`7b8620c`，新 `b1dfe9a`=`pr97`），其中 A840 加性内容全部埋在 pr97 执行路径机制里——`MockXnuTransport::iceland_a840()`、`for_mock_device()`、`xnu_batch_flags_for_chip()`、`border_table_bo`、`Pm4Route`、empty-batch elision、LRZ scratch——pr106 均无这些机制。更关键的反证：草稿 hunk 6 把 `device_create` 的 cfg 从 `any(target_os="macos", target_os="ios")` 收窄为仅 `macos`，**直接移除 iOS 目标支持**，与 ipados27 正面冲突，必须弃用。
+
+**收口方式**：pr106 的识别路径已经 profile 驱动——`nm_v2_gpu_profile_for_chip`（lib.rs:2002）经 `gpu_profile_for_chip` 查表，`device_create`（lib.rs:1897）经 `XnuAdrenoBackend::new` 对未就绪 chip 返回 `NM_V2_ERR_BACKEND`。`0004` 入表后 A840 在 FFI 层自动被识别，无需新机制。故 ffi 收口仅加一条识别契约测试 `0007-ffi-iceland-a840-recognition-test.patch`（1 文件，+32/-0 纯加性），镜像 pr106 既有 `ffi_gpu_profile_lookup_covers_a740_a750_a830_and_gates_execution` 的写法，断言 A840：`NM_V2_OK`、`gpu_gen=A8xx`、GMEM 18 MiB@`0x0400_0000`/usable `0x00FC_C000`、UBWC 6、6 CCU/3 slices、`support_flags==PROFILE_KNOWN`、`!is_execution_ready()`、`!supports_xnu_submit()`、`!supports_pm4_emit()`。pr97 的 `nm0b_iceland_a840_*` mock 测试**不移植**（依赖 pr97 执行路径机制）。
+
+**0007 验证记录**（均实测通过，`0f2855a`+`0004`+`0005` 叠加树上执行）：`git apply --check`+`git apply` 干净套用；`cargo test --offline -p native-metal-v2-ffi` 43/43 绿（含新增 `ffi_iceland_a840_is_recognized_but_not_execution_ready_until_gate31`）；`cargo test --offline -p backend-xnu-adreno iceland` 的 `0005` 拒绝契约测试同栈通过。至此 A840 识别链 schema(`0004`)→backend(`0005`)→ffi(`0007`) 三层离线闭环。
+
 ### 3.2 草稿 hunk（`draft-hunks/`，关键词 `840|iceland` 选取，**结构上可 apply，语义上需手工补齐**）
 
-原两份 schema 草稿已由 `0003` 补全取代（2026-12-26）。其余 5 份中 3 份已收口（transport、backend `lib.rs`、`air_to_nir_cabi.h`），余 2 份（ffi `lib.rs`、objc `.mm`）仍为草稿：
+原两份 schema 草稿已由 `0003` 补全取代（2026-12-26）。其余 5 份中 4 份已收口（transport、backend `lib.rs`、`air_to_nir_cabi.h`、ffi `lib.rs`），余 1 份（objc `.mm`）仍为草稿：
 
 | 文件 | 保留 hunk | 行数 | 已知缺口 |
 |---|---|---|---|
 | `rust__backend-xnu-adreno__src__transport.rs.patch` | 1/17 | 38 | **已裁决弃用**（2026-12-26 收口）：pr106 `chip_id_override`+profile 查找机制自动覆盖 A840 路径，transport.rs 零改动；pr97 的 `device_info_override` 整结构与 A830-direct 重构不采纳。保留仅作溯源 |
 | `rust__backend-xnu-adreno__src__lib.rs.patch` | 3/56 | 292 | **已由 `0005` 取代**（2026-12-26 收口）：A840 收口仅需拒绝契约测试（`0005`），gen8 UBWC 门控与 A830 mode-5 策略明确不取。保留仅作溯源 |
-| `rust__native-metal-v2-ffi__src__lib.rs.patch` | 19/179 | 3053 | iceland NMF3 border 表、empty-batch elision、LRZ scratch 4 MiB 等；与 A830 重构深度交织 |
+| `rust__native-metal-v2-ffi__src__lib.rs.patch` | 19/179 | 3053 | **已由 `0007` 取代**（2026-12-26 收口，见 §3.1d）：草稿是 `7b8620c→pr97` 跨基线重写，A840 加性内容全埋在 pr97 执行路径机制（`iceland_a840()` mock、`xnu_batch_flags_for_chip`、border_table、Pm4Route、empty-batch elision）中，且 hunk 6 移除 iOS 目标支持（与 ipados27 冲突）。pr106 识别已 profile 驱动，`0004` 入表后 FFI 自动识别；收口仅加识别契约测试。保留仅作溯源 |
 | `objc__NativeAdrenoMetalV2__NativeAdrenoMetalV2.mm.patch` | 66/749 | 3642 | `NM_A840_*` 特性开关族（D24S8/ASTC/ETC2/XR10/UBWC_DEPTH/UBWC_TEX/SHARED_UBWC/RT_POLICY_CACHE）、`NOCACHE`/`nm-disk-cache=0`、volatile purge 门控 |
 | `cpp__air-to-nir__include__air_to_nir__air_to_nir_cabi.h.patch` | 2/12 | 30 | **已由 `0006` 取代**（2026-12-26 收口，见 §3.1c）：草稿面向 pr97 旧结构、含破坏性回退（CABI v6→v5、删 `UBO_DIV_SPECS` 等），不可直接套用；`0006` 为 pr106 表形态加性移植（仅识别常量 + 拒绝契约测试）。保留仅作溯源 |
 
@@ -89,7 +97,7 @@ A840 内容的来源提交（`e6fc480..pr97` 共 28 个提交）：
    - `0001`（chip.rs 等核心新文件）：其 `use` 清单 43 符号全部由 `0004` 提供（parity 已验证），但 chip.rs 在 #97 中的接线（`mod chip;`）位于被舍弃的 lib.rs 重构内——**套 `0001` 时 chip.rs 暂不接线**（未接线的 `mod` 文件不编译，无风险）；待真机轮 A8XX emitter 启用时再决定接线形态。
    - **`0003` 不再需要**（基线形态补丁，仅当不走 #106 路线时使用；裁决 #3 选择了 #106 路线）。
 3. **PM4 后端二选一**：`0002`（#97 的 `pm4-a8xx`+`pm4-a830` 独立目录路线）vs #104 的 `cpp/pm4-a740/*_a830.*` 同目录路线。**不要同时合**。既然目标是 A840 且 #97 已有 `a8xx_gen2` 分型与 iceland 开关族，建议以 `0002` 为蓝本（apply check 对 pr106 已通过，与 #106 无冲突）。
-4. **手工补齐剩余 draft-hunks**：ffi `lib.rs`、objc `.mm` 两份（transport/`lib.rs`/`air_to_nir_cabi.h` 三份已收口，见 §3.2 与 §3.1c）。收口方式与 `0006` 相同：**从 pr97 提取纯加性 A840 内容，手工移植到 pr106 形态，pr97 的结构性重写整体弃用**（裁决 #2）——ffi 侧 ~21080→~17070 行、objc 侧 ~39k→~31.7k 行的跨基线重写不可直套；每补一块跑对应的 `a8xx_*_test`（#97 自带 6 个路由/性能测试，已含在 `0002`）。
+4. **手工补齐剩余 draft-hunks**：仅 objc `.mm` 一份（transport/`lib.rs`/`air_to_nir_cabi.h`/ffi `lib.rs` 四份已收口，见 §3.2 与 §3.1c/§3.1d）。收口方式与 `0006`/`0007` 相同：**从 pr97 提取纯加性 A840 内容，手工移植到 pr106 形态，pr97 的结构性重写整体弃用**（裁决 #2）——objc 侧 ~39k→~31.7k 行的跨基线重写不可直套。objc 草稿的 A840 加性内容为 `NM_A840_*` 特性开关族（D24S8/ASTC/ETC2/XR10/UBWC_DEPTH/UBWC_TEX/SHARED_UBWC/RT_POLICY_CACHE）、`NOCACHE`/`nm-disk-cache=0`、volatile purge 门控；注意 pr97 `.mm:17207` 对 `imm_preamble` 的引用须整体推迟到 Gate 3.1（与 §3.1c 同因）。每补一块跑对应的 `a8xx_*_test`（#97 自带 6 个路由/性能测试，已含在 `0002`）。
 5. **构建链接入**：`scripts/build-gpu-userland.sh` 增加 `--target ipados27`（服务名 `IOAcceleratorES`，`PLAN.md` §6.3），用 `tools/a830-build-config` 的 `-DNM_ICELAND_BUILD_TAG` 生成缓存键 `+iceland-<tag>`。
 
 ## 5. 决策点（四项已于 2026-12-26 裁决；余一项持续阻塞）
@@ -168,6 +176,19 @@ git apply --check 0006-...patch && git apply 0006-...patch   # 干净套用
 # stub 模式编译 cabi.cpp/air_cache.cpp（-Wall -Wextra -Werror）
 # offline 套件链接运行（harness stub 仅提供 compile_air_entry_to_ir3，非交付物）：failures=0
 clang -fsyntax-only + 6 条 _Static_assert（4 chip ID + CABI v6 + UBO_DIV_SPECS 不变）
+```
+
+`0007`（ffi iceland 识别契约测试，ffi `lib.rs` 草稿收口）生成与验证方式：
+
+```sh
+# 1. 在 0f2855a+0004+0005 叠加树上手工加性编辑（草稿不可直套，见 §3.1d）：
+#    rust/native-metal-v2-ffi/src/lib.rs: 测试模块追加 ffi_iceland_a840_is_recognized_but_not_execution_ready_until_gate31
+#      （镜像既有 ffi_gpu_profile_lookup_covers_a740_a750_a830_and_gates_execution）
+# 2. git diff -- rust/native-metal-v2-ffi/src/lib.rs > 0007-ffi-iceland-a840-recognition-test.patch
+# 3. 验证（全部通过，0f2855a+0004+0005 临时工作树上执行）：
+git apply 0004 && git apply 0005 && git apply --check 0007 && git apply 0007   # 按序干净套用
+cargo test --offline -p native-metal-v2-ffi        # 43/43（42 原有+1 新增 iceland）
+cargo test --offline -p backend-xnu-adreno iceland # 0005 拒绝契约同栈通过
 ```
 
 Mesa 派生关系核验的复现方式（裁决 #1，深度收口）：

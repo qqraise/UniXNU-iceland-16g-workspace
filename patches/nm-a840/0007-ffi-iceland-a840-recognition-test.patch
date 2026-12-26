@@ -1,0 +1,43 @@
+diff --git a/rust/native-metal-v2-ffi/src/lib.rs b/rust/native-metal-v2-ffi/src/lib.rs
+index fc0a099..f46a0be 100644
+--- a/rust/native-metal-v2-ffi/src/lib.rs
++++ b/rust/native-metal-v2-ffi/src/lib.rs
+@@ -21139,6 +21139,38 @@ mod tests {
+             NM_V2_ERR_INVALID_ARG
+         );
+     }
++
++    /// Adreno 840 (iceland, `0x4405_0A31`) is *recognized* at the FFI profile boundary but not
++    /// execution-ready: recognition-only (`PROFILE_KNOWN`) until the Gate 3.1 real-hardware round
++    /// lands submit/PM4/GMEM/UBWC policy. Mirrors the backend-side `0005` reject contract and the
++    /// schema-side `0004` `ADRENO840_PROFILE` arm; the pr97 `nm0b_iceland_a840_*` mock tests are
++    /// deliberately not ported (they depend on `MockXnuTransport::iceland_a840` /
++    /// `xnu_batch_flags_for_chip`, which are pr97 execution-path mechanisms absent from pr106).
++    #[test]
++    fn ffi_iceland_a840_is_recognized_but_not_execution_ready_until_gate31() {
++        use native_metal_schema::{gpu_support_flags, GpuGen, ADRENO840_CHIP_ID};
++
++        let mut prof = unsafe { core::mem::zeroed::<NmGpuProfile>() };
++        assert_eq!(
++            nm_v2_gpu_profile_for_chip(ADRENO840_CHIP_ID, &mut prof),
++            NM_V2_OK
++        );
++        assert_eq!(prof.chip_id, ADRENO840_CHIP_ID);
++        assert_eq!(prof.gpu_gen, GpuGen::A8xx as u32);
++        // SM8850 / Adreno 840 hardware facts carried by 0004 (offline-verifiable constants).
++        assert_eq!(prof.gmem_base, 0x0000_0000_0400_0000);
++        assert_eq!(prof.gmem_total_bytes, 0x0120_0000); // 18 MiB
++        assert_eq!(prof.gmem_usable_bytes, 0x00FC_C000);
++        assert_eq!(prof.ubwc_version, 6);
++        assert_eq!(prof.highest_bank_bit, 16);
++        assert_eq!(prof.num_ccu, 6);
++        assert_eq!(prof.num_slices, 3);
++        // Recognition-only: no execution capability claimed until Gate 3.1.
++        assert_eq!(prof.support_flags, gpu_support_flags::PROFILE_KNOWN);
++        assert!(!prof.is_execution_ready());
++        assert!(!prof.supports_xnu_submit());
++        assert!(!prof.supports_pm4_emit());
++    }
+ }
+ 
+ 
