@@ -1,0 +1,292 @@
+diff --git a/rust/backend-xnu-adreno/src/lib.rs b/rust/backend-xnu-adreno/src/lib.rs
+index f9f1edb..e5173a7 100644
+--- a/rust/backend-xnu-adreno/src/lib.rs
++++ b/rust/backend-xnu-adreno/src/lib.rs
+@@ -487,32 +379,133 @@ fn arm64_release_store_barrier() {
+     }
+ }
+ 
+-#[inline]
+-pub fn clean_dcache_range_unlocked(ptr: usize, len: usize) {
+-    if ptr != 0 && len > 0 {
+-        arm64_clean_dcache_range(ptr as *const u8, len);
++/// A single process snapshot drives texture allocation and command planning.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct A830ColorPolicy {
++    pub ubwc: bool,
++    pub tiled: bool,
++    pub stream: metal_plan::A830StreamMode,
++}
++
++impl A830ColorPolicy {
++    const OFF: Self = Self { ubwc: false, tiled: false, stream: metal_plan::A830StreamMode::Off };
++
++    fn resolve(direct: bool, compositor: bool, disable: bool, ubwc: Option<&str>,
++               tiled: Option<&str>, stream: Option<&str>) -> Self {
++        use metal_plan::A830StreamMode::{AllEligible, Auto, Off};
++        if compositor {
++            return Self::OFF;
++        }
++        let enabled = |v: Option<&str>| v.map_or(direct, |s| s == "1");
++        Self {
++            ubwc: !disable && enabled(ubwc),
++            tiled: enabled(tiled),
++            stream: match stream {
++                Some("1") => AllEligible,
++                Some("auto") => Auto,
++                None if direct => Auto,
++                _ => Off,
++            },
++        }
+     }
+ }
+ 
++pub fn a830_color_policy(chip: u32, mode: u32) -> A830ColorPolicy {
++    use native_metal_schema::{ADRENO830_CHIP_ID, ADRENO830_CHIP_ID_KGSL};
++    if !matches!(chip, ADRENO830_CHIP_ID | ADRENO830_CHIP_ID_KGSL) || mode != 5 {
++        return A830ColorPolicy::OFF;
++    }
++    static POLICY: std::sync::OnceLock<A830ColorPolicy> = std::sync::OnceLock::new();
++    *POLICY.get_or_init(|| {
++        #[cfg(all(target_os = "macos", not(test)))]
++        let compositor = is_window_server_process();
++        #[cfg(not(all(target_os = "macos", not(test))))]
++        let compositor = false;
++        let read = |key: &str| std::env::var_os(key).map(|s| s.into_string().unwrap_or_default());
++        A830ColorPolicy::resolve(
++            // A830 processes built with a830-direct opt into UBWC/tiled/stream for Private
++            // offscreen RTs (including WindowServer's internal glass/backdrop buffers; scanout
++            // IOSurfaces are external_handle.is_some() and always stay linear).
++            // NM_A830_WS_LINEAR=1 forces WindowServer back to linear; per-layout env overrides
++            // (NM_A830_UBWC_COLOR=0, NM_A830_TILED_COLOR=0, NM_A830_STREAM_COLOR=0,
++            // NATIVE_METAL_DISABLE_UBWC=1) remain authoritative.
++            cfg!(feature = "a830-direct"),
++            compositor && read("NM_A830_WS_LINEAR").is_some_and(|s| s == "1"),
++            read("NATIVE_METAL_DISABLE_UBWC").is_some_and(|s| s.starts_with('1')),
++            read("NM_A830_UBWC_COLOR").as_deref(),
++            read("NM_A830_TILED_COLOR").as_deref(),
++            read("NM_A830_STREAM_COLOR").as_deref(),
++        )
++    })
++}
++
++#[test]
++fn a830_color_policy_defaults_and_overrides() {
++    use metal_plan::A830StreamMode::{AllEligible, Auto, Off};
++    use A830ColorPolicy as P;
++    let on = P { ubwc: true, tiled: true, stream: Auto };
++    assert_eq!(P::resolve(true, false, false, None, None, None), on);
++    assert_eq!(P::resolve(false, false, false, None, None, None), P::OFF);
++    assert_eq!(P::resolve(false, false, false, Some("1"), Some("1"), Some("auto")), on);
++    assert_eq!(P::resolve(true, true, false, Some("1"), Some("1"), Some("1")), P::OFF);
++    assert_eq!(P::resolve(true, false, true, Some("1"), None, None), P { ubwc: false, ..on });
++    assert_eq!(P::resolve(true, false, false, Some("0"), Some("0"), Some("0")), P::OFF);
++    assert_eq!(P::resolve(true, false, false, Some(""), Some("invalid"), Some("")), P::OFF);
++    assert_eq!(P::resolve(true, false, false, None, None, Some("1")), P { stream: AllEligible, ..on });
++    assert_eq!(P::resolve(true, false, false, None, None, Some("0")), P { stream: Off, ..on });
++    assert_eq!(a830_color_policy(native_metal_schema::ADRENO830_CHIP_ID, 4), P::OFF);
++    assert_eq!(a830_color_policy(native_metal_schema::ADRENO840_CHIP_ID, 5), P::OFF);
++}
++
++
++#[test]
++fn a830_app_default_follows_a830_direct_feature() {
++    let policy = a830_color_policy(native_metal_schema::ADRENO830_CHIP_ID, 5);
++    let expected = if cfg!(feature = "a830-direct") {
++        A830ColorPolicy {
++            ubwc: true,
++            tiled: true,
++            stream: metal_plan::A830StreamMode::Auto,
++        }
++    } else {
++        A830ColorPolicy::OFF
++    };
++    assert_eq!(policy, expected);
++}
++
++
++fn a830_ubwc_owned_request(chip: u32, mode: u32, req: &ResourceAllocRequest, enabled: bool) -> bool {
++    use native_metal_schema::{ADRENO830_CHIP_ID, ADRENO830_CHIP_ID_KGSL, ResourceKind};
++    enabled
++        && matches!(chip, ADRENO830_CHIP_ID | ADRENO830_CHIP_ID_KGSL)
++        && mode == 5
++        && req.kind == ResourceKind::Texture2D as u16
++        && req.external_handle.is_none()
++        && req.width >= metal_plan::ADRENO740_UBWC_MIN_WIDTH
++        && [1u32, 2u32, 4u32].into_iter().any(|samples| {
++            metal_plan::compute_ubwc4_layout(req.width, req.height, req.pixel_format, samples, 1, 1)
++                .is_some_and(|layout| req.stride_bytes == layout.pixel_pitch && req.size_bytes >= layout.total_bo_bytes)
++        })
++}
++
+ pub struct XnuAdrenoBackend<T: XnuAdrenoTransport> {
+     transport: T,
+     params: NativeAdrenoAbiParams,
+     dev_info: NativeAdrenoAbiDeviceInfo,
+     queue_id: u64,
++    // Non-server ranges have one job slot, shared by all Metal queues on this backend.
++    single_slot: bool,
++    // A830 kernel (NativeAdrenoVm::attributes at coherence level 2 / sm8750-gpu-cohtest=1)
++    // maps owned WB BOs and imported BOs hardware WB+IS IO-coherent without setting the
++    // A7XX OWNED_COHERENT bit in QUERY params.flags.
++    a830_coherent: bool,
++    slot_fence: Option<NmFenceToken>,
+     address_space_generation: u64,
+     next_token_id: u64,
+     iova_alloc: IovaAllocator,
+     last_faults: u64,
+     last_suspends: u64,
+     bos: metal_plan::FxHashMap<u64, XnuBo>,
+-    /// Compact set of currently live imported BO token IDs (IOSurface / HostImport), allowing
+-    /// commit-time `scoped_imports` collection to skip 99%+ of GPU-owned BOs in O(1).
+-    imported_ids: metal_plan::FxHashSet<u64>,
+-    /// L1-resident inline mirror of `imported_ids` when `len <= 8` (typical: 3 swapchain IOSurfaces),
+-    /// turning 1,300+ per-submit `FxHashSet` probes into a 3-compare register loop.
+-    imported_inline: [u64; 8],
+-    imported_inline_len: u8,
+-    imported_inline_valid: bool,
+     pending_ibs: VecDeque<PendingIbBo>,
+     retired_ib_bos: Vec<PooledIbBo>,
+     quarantined_ibs: Vec<PooledIbBo>,
+@@ -5292,6 +2947,20 @@ impl<T: XnuAdrenoTransport> GpuBackendPrimitives for XnuAdrenoBackend<T> {
+             } else {
+                 // Phase 3 Layer 3/5: Strictly validate owned UBWC 4.0 (1x/2x/4x MSAA) and TILE6_3 surfaces
+                 // BEFORE allocating kernel BO (#228.2).
++                // For gen8, A840 keeps its existing policy. The A830
++                // experiment requires the device-reported UBWC mode and exactly
++                // the owned single-sample RGBA8 geometry used by the client.
++                if req.layout == native_metal_schema::ImageLayout::Ubwc4 as u16 {
++                    let info = self.device_info();
++                    if native_metal_schema::is_gen8_adreno_chip(info.chip_id)
++                        && info.chip_id != native_metal_schema::ADRENO840_CHIP_ID
++                        && !a830_ubwc_owned_request(info.chip_id, info.ubwc_version, req, a830_color_policy(info.chip_id, info.ubwc_version).ubwc)
++                    {
++                        return Err(XnuAdrenoError::InvalidArgument(
++                            "UBWC requires the A830 mode-5 owned RGBA8 opt-in",
++                        ));
++                    }
++                }
+                 let ubwc_layout = if req.layout == native_metal_schema::ImageLayout::Ubwc4 as u16 {
+                     let Some(u) = [1u32, 2u32, 4u32].into_iter().find_map(|s| {
+                         metal_plan::compute_ubwc4_layout(
+@@ -6989,6 +4604,120 @@ mod tests {
+         assert_eq!(backend.free_iova_bytes(), iova_start);
+     }
+ 
++    #[test]
++    fn a830_mode5_owned_rgba8_gate() {
++        let chip = native_metal_schema::ADRENO830_CHIP_ID;
++        let mut req = ResourceAllocRequest {
++            kind: ResourceKind::Texture2D as u16,
++            size_bytes: 25_067_520,
++            align_bytes: 4096,
++            pixel_format: PixelFormat::Rgba8Unorm as u16,
++            layout: ImageLayout::Ubwc4 as u16,
++            width: 3048,
++            height: 2032,
++            stride_bytes: 12288,
++            visibility: NmVisibilityContract { coherency_mode: CoherencyMode::OwnedCoherent as u32, cpu_access_mask: 3, gpu_access_mask: 3, capability_flags: 0 },
++            external_handle: None,
++        };
++        assert!(a830_ubwc_owned_request(chip, 5, &req, true));
++        assert!(!a830_ubwc_owned_request(chip, 5, &req, false));
++        assert!(!a830_ubwc_owned_request(chip, 4, &req, true));
++        assert!(!a830_ubwc_owned_request(0x4403_0000, 5, &req, true));
++        req.size_bytes -= 4096;
++        assert!(!a830_ubwc_owned_request(chip, 5, &req, true));
++        req.size_bytes += 4096;
++        req.pixel_format = PixelFormat::Bgra8Unorm as u16;
++        assert!(a830_ubwc_owned_request(chip, 5, &req, true));
++        req.pixel_format = PixelFormat::Rgba8UnormSrgb as u16;
++        assert!(a830_ubwc_owned_request(chip, 5, &req, true));
++        req.pixel_format = PixelFormat::Bgra8UnormSrgb as u16;
++        assert!(a830_ubwc_owned_request(chip, 5, &req, true));
++        let f16 = metal_plan::compute_ubwc4_layout(1024, 1024, PixelFormat::Rgba16Float as u16, 1, 1, 1).unwrap();
++        let f16_req = ResourceAllocRequest {
++            width: 1024,
++            height: 1024,
++            pixel_format: PixelFormat::Rgba16Float as u16,
++            stride_bytes: f16.pixel_pitch,
++            size_bytes: f16.total_bo_bytes,
++            ..req
++        };
++        assert!(a830_ubwc_owned_request(chip, 5, &f16_req, true));
++        let tiny_req = ResourceAllocRequest {
++            width: 8,
++            height: 8,
++            pixel_format: PixelFormat::Rgba8Unorm as u16,
++            ..req
++        };
++        assert!(!a830_ubwc_owned_request(chip, 5, &tiny_req, true));
++        let d32 = metal_plan::compute_ubwc4_layout(1024, 1024, PixelFormat::Depth32Float as u16, 1, 1, 1).unwrap();
++        let d32_req = ResourceAllocRequest {
++            width: 1024,
++            height: 1024,
++            pixel_format: PixelFormat::Depth32Float as u16,
++            stride_bytes: d32.pixel_pitch,
++            size_bytes: d32.total_bo_bytes,
++            ..req
++        };
++        assert!(a830_ubwc_owned_request(chip, 5, &d32_req, true));
++        req.pixel_format = PixelFormat::R8Unorm as u16;
++        assert!(!a830_ubwc_owned_request(chip, 5, &req, true));
++    }
++
++    #[test]
++    fn nm0b_iceland_a840_mock_opens_without_optional_abi_and_takes_owned_ubwc() {
++        // Our A840 kernel: chip 0x44050a31, 18 MiB GMEM, UBWC 6; Query flags HostImport | OwnedCoherent only.
++        let mut backend = XnuAdrenoBackend::new(MockXnuTransport::iceland_a840(), 1).unwrap();
++        let di = backend.device_info();
++        assert_eq!(di.chip_id, 0x4405_0A31);
++        assert_eq!(di.gmem_bytes, 18 << 20);
++        assert_eq!(di.gmem_base, 0x0400_0000);
++        assert_eq!(di.ubwc_version, 6);
++        assert!(backend.owned_is_coherent());
++        assert!(!backend.status_page_active(), "no STATUS_PAGE flag: no status page");
++        assert!(!backend.manifest_submit_active(), "no SUBMIT_MANIFEST flag: Method 5 only");
++        assert!(!backend.manifest_flex_active(), "no FLEX flag: no Method 21");
++        let mut req = ResourceAllocRequest {
++            kind: ResourceKind::Texture2D as u16,
++            size_bytes: 256 * 256 * 4 + 16384,
++            align_bytes: 4096,
++            pixel_format: PixelFormat::Bgra8Unorm as u16,
++            layout: ImageLayout::Ubwc4 as u16,
++            width: 256,
++            height: 256,
++            stride_bytes: 256 * 4,
++            visibility: NmVisibilityContract {
++                coherency_mode: CoherencyMode::OwnedCoherent as u32,
++                cpu_access_mask: 3,
++                gpu_access_mask: 3,
++                capability_flags: 0,
++            },
++            external_handle: None,
++        };
++        // An owned UBWC surface: approved, flag plane first and filled with 0xFF.
++        let u = metal_plan::compute_ubwc4_layout(256, 256, PixelFormat::Bgra8Unorm as u16, 1, 1, 1).unwrap();
++        req.size_bytes = u.total_bo_bytes;
++        req.stride_bytes = u.pixel_pitch;
++        let ubwc = backend.allocate_or_import(&req).expect("A840 owned UBWC surface");
++        assert_ne!(ubwc.visibility.capability_flags & visibility_flags::UBWC_APPROVED_BY_BACKEND, 0);
++        assert_eq!(ubwc.visibility.capability_flags & visibility_flags::SCANOUT_COMPATIBLE, 0);
++        req.layout = ImageLayout::Linear as u16;
++        req.size_bytes = 256 * 256 * 4 + 16384;
++        req.stride_bytes = 256 * 4;
++        let lin = backend.allocate_or_import(&req).unwrap();
++        assert_eq!(lin.visibility.capability_flags & visibility_flags::UBWC_APPROVED_BY_BACKEND, 0);
++        // The 2-slice A840 and the Linux-reported id stay refused at open.
++        for bad in [0x4405_0A21u32, 0x4405_0A01] {
++            let mut t = MockXnuTransport::iceland_a840();
++            if let Some(ref mut o) = t.device_info_override {
++                o.chip_id = bad;
++            }
++            assert!(matches!(
++                XnuAdrenoBackend::new(t, 1),
++                Err(XnuAdrenoError::UnsupportedChip(c)) if c == bad
++            ));
++        }
++    }
++
+     #[test]
+     fn nm04a_reset_ubwc_flag_plane_reinits_flags_to_0xff() {
+         let mut backend = XnuAdrenoBackend::new(MockXnuTransport::default(), 1).unwrap();

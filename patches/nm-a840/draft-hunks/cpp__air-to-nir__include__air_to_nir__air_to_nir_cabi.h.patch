@@ -1,0 +1,30 @@
+diff --git a/cpp/air-to-nir/include/air_to_nir/air_to_nir_cabi.h b/cpp/air-to-nir/include/air_to_nir/air_to_nir_cabi.h
+index 2c63c02..ed93cef 100644
+--- a/cpp/air-to-nir/include/air_to_nir/air_to_nir_cabi.h
++++ b/cpp/air-to-nir/include/air_to_nir/air_to_nir_cabi.h
+@@ -14,9 +14,11 @@ extern "C" {
+ 
+ #define NM_AIR_CHIP_ADRENO_740      UINT32_C(0x43050a01)
+ #define NM_AIR_CHIP_ADRENO_750      UINT32_C(0x43051401)
+-#define NM_AIR_CABI_VERSION         UINT32_C(6) /* v6: runtime UBO integer-divisor specialization + global_addr_buffer_mask + is_constant_buffer */
++#define NM_AIR_CHIP_ADRENO_830      UINT32_C(0x44050000)
++#define NM_AIR_CHIP_ADRENO_830_KGSL UINT32_C(0x44050001)
++#define NM_AIR_CHIP_ADRENO_840      UINT32_C(0x44050a31) /* a8xx_gen2, Mesa 0xffff44050A31 */
++#define NM_AIR_CABI_VERSION         UINT32_C(5) /* v5: NmAirFuncConstValue 32-byte data[32] for 64-bit/bfloat FCs */
+ #define NM_AIR_MAX_SAMPLER_PREFETCH UINT32_C(4)
+-#define NM_AIR_MAX_UBO_DIV_SPECS    UINT32_C(8)
+ #define NM_AIR_INVALID_REGID        UINT32_C(0xFC)
+ 
+ typedef struct NmAirCompiler NmAirCompiler;
+@@ -471,7 +453,11 @@ typedef struct NmAirFunctionDesc {
+ NmAirStatus nm_air_compiler_create(uint32_t chip_id, NmAirCompiler **out_compiler);
+ void        nm_air_compiler_destroy(NmAirCompiler *compiler);
+ int         nm_air_compiler_has_mesa_backend(const NmAirCompiler *compiler);
++uint32_t    nm_air_compiler_chip_id(const NmAirCompiler *compiler);
+ const char *nm_air_compiler_revision(void);
++/* iceland RENDER (0044): 1 while Adreno 840 shaders store their immediates from the preamble (built in; the boot
++ * word nm-imm-preamble=0 or NATIVE_METAL_DISABLE_IMM_PREAMBLE=1 turns it off: CP_LOAD_STATE6 immediates as before). */
++int         nm_air_a840_imm_preamble_enabled(void);
+ 
+ NmAirStatus nm_air_metallib_list_functions(const uint8_t *metallib_bytes,
+                                            size_t metallib_size,

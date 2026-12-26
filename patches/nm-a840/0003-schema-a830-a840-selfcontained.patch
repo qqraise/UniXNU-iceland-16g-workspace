@@ -1,0 +1,175 @@
+diff --git a/schema/include/native_metal/resource_contract.h b/schema/include/native_metal/resource_contract.h
+index c3a4ab8..c07e847 100644
+--- a/schema/include/native_metal/resource_contract.h
++++ b/schema/include/native_metal/resource_contract.h
+@@ -34,6 +34,48 @@ extern "C" {
+ #define NM_GOP_SCANOUT_STRIDE_BYTES       UINT32_C(12192)
+ #define NM_GOP_SCANOUT_TOTAL_BYTES        UINT32_C(24774144)
+ 
++/* SM8750 / Adreno 830 (Gen8 a8xx_gen1) hardware constants (Elden A830 delta 79eaf1d, MIT) */
++#define NM_ADRENO830_CHIP_ID              UINT32_C(0x44050000)
++#define NM_ADRENO830_CHIP_ID_KGSL         UINT32_C(0x44050001)
++#define NM_ADRENO830_GMEM_BASE            UINT64_C(0x0000000004000000)
++#define NM_ADRENO830_GMEM_BYTES           UINT32_C(12582912)
++#define NM_ADRENO830_UCHE_TRAP_BASE       UINT64_C(0x0001fffffffff000)
++#define NM_ADRENO830_VA_START_DEFAULT     UINT64_C(0x0000000020000000)
++#define NM_ADRENO830_VA_SIZE_DEFAULT      UINT64_C(0x00000003e0000000)
++#define NM_ADRENO830_NUM_CCU              UINT32_C(6)
++#define NM_ADRENO830_NUM_SLICES           UINT32_C(3)
++#define NM_ADRENO830_TILE_ALIGN_W         UINT32_C(96)
++#define NM_ADRENO830_TILE_ALIGN_H         UINT32_C(32)
++#define NM_ADRENO830_TILE_MAX_W           UINT32_C(16416)
++#define NM_ADRENO830_TILE_MAX_H           UINT32_C(16384)
++#define NM_ADRENO830_UBWC_VERSION         UINT32_C(5)
++#define NM_ADRENO830_HIGHEST_BANK_BIT     UINT32_C(16)
++#define NM_ADRENO830_UBWC_SWIZZLE         UINT32_C(6)
++#define NM_ADRENO830_MACROTILE_MODE       UINT32_C(1)
++#define NM_ADRENO830_PAGE_BYTES           UINT32_C(4096)
++
++/* SM8850 / Adreno 840 (Gen8 a8xx_gen2): Mesa 85fda3b freedreno_devices.py:1306-1325, :1396-1415 and
++ * our kernel's GetDeviceInfo answer (mirrors schema/rust/src/resource.rs ADRENO840_*) */
++#define NM_ADRENO840_CHIP_ID              UINT32_C(0x44050a31)
++#define NM_ADRENO840_GMEM_BASE            UINT64_C(0x0000000004000000)
++#define NM_ADRENO840_GMEM_BYTES           UINT32_C(18874368)
++#define NM_ADRENO840_GMEM_USABLE_BYTES    UINT32_C(0x00fcc000)
++#define NM_ADRENO840_UCHE_TRAP_BASE       UINT64_C(0x0001fffffffff000)
++#define NM_ADRENO840_VA_START_DEFAULT     UINT64_C(0x0000000100000000)
++#define NM_ADRENO840_VA_SIZE_DEFAULT      UINT64_C(0x0000000100000000)
++#define NM_ADRENO840_NUM_CCU              UINT32_C(6)
++#define NM_ADRENO840_NUM_SLICES           UINT32_C(3)
++#define NM_ADRENO840_TILE_ALIGN_W         UINT32_C(96)
++#define NM_ADRENO840_TILE_ALIGN_H         UINT32_C(32)
++#define NM_ADRENO840_TILE_MAX_W           UINT32_C(16416)
++#define NM_ADRENO840_TILE_MAX_H           UINT32_C(16384)
++#define NM_ADRENO840_UBWC_VERSION         UINT32_C(6)
++#define NM_ADRENO840_HIGHEST_BANK_BIT     UINT32_C(16)
++#define NM_ADRENO840_UBWC_SWIZZLE         UINT32_C(6)
++#define NM_ADRENO840_MACROTILE_MODE       UINT32_C(1)
++#define NM_ADRENO840_REG_SIZE_VEC4        UINT32_C(128)
++#define NM_ADRENO840_PAGE_BYTES           UINT32_C(4096)
++
+ enum NmBackendKind {
+     NM_BACKEND_INVALID    = 0,
+     NM_BACKEND_LINUX_MSM  = 1,
+@@ -202,10 +244,14 @@ enum NmPixelFormat {
+     NM_FMT_DEPTH16_UNORM          = 250,
+     NM_FMT_DEPTH32_FLOAT          = 252,
+     NM_FMT_STENCIL8               = 253,
++    NM_FMT_DEPTH24_STENCIL8       = 255,
+     NM_FMT_DEPTH32_FLOAT_STENCIL8 = 260,
++    NM_FMT_X24S8_UINT             = 262,
+     NM_FMT_YCBCR_420V             = 500,
+     NM_FMT_YCBCR_420F             = 501,
+     NM_FMT_YCBCR_P010             = 502,
++    NM_FMT_BGR10_XR_UNORM         = 554,
++    NM_FMT_BGR10_XR_SRGB          = 555,
+ };
+ 
+ typedef struct NmResourceToken {
+diff --git a/schema/rust/Cargo.toml b/schema/rust/Cargo.toml
+index 59c1834..c0a2265 100644
+--- a/schema/rust/Cargo.toml
++++ b/schema/rust/Cargo.toml
+@@ -6,3 +6,6 @@ license = "BSD-2-Clause-Patent"
+ description = "Authoritative cross-language ABI contracts (Contracts 1-5) for NativeMetal Adreno 740"
+ 
+ [dependencies]
++
++[features]
++a830 = []
+diff --git a/schema/rust/src/resource.rs b/schema/rust/src/resource.rs
+index dabd1af..e8e4ab5 100644
+--- a/schema/rust/src/resource.rs
++++ b/schema/rust/src/resource.rs
+@@ -3,10 +3,22 @@ use core::mem::{align_of, offset_of, size_of};
+ 
+ pub const ADRENO740_CHIP_ID: u32 = 0x4305_0A01;
+ pub const ADRENO750_CHIP_ID: u32 = 0x4305_1401;
++/// Adreno 840 (SM8850, `a8xx_gen2`): Mesa 85fda3b `freedreno_devices.py:1397` `0xffff44050A31`,
++/// the chip id our kernel's GetDeviceInfo answers (AGXAccelerator.cpp `agx_soft_facts`, msm's).
++pub const ADRENO840_CHIP_ID: u32 = 0x4405_0A31;
+ 
++/// Chips the planner and the XNU backend accept. A840 is accepted for planning, compiling and
++/// host decode; live PM4 submission on it is gated by `AdrenoChipProfile::pm4_backend_ready`.
+ #[inline]
+ pub const fn is_supported_adreno_chip(chip_id: u32) -> bool {
+-    chip_id == ADRENO740_CHIP_ID || chip_id == ADRENO750_CHIP_ID
++    chip_id == ADRENO740_CHIP_ID || chip_id == ADRENO750_CHIP_ID || chip_id == ADRENO840_CHIP_ID
++        || (cfg!(feature = "a830") && matches!(chip_id, ADRENO830_CHIP_ID | ADRENO830_CHIP_ID_KGSL))
++}
++
++/// Gen8 (A8XX) chips: A830 (Elden's delta) and A840 (ours). Selects the A8XX PM4 emitter.
++#[inline]
++pub const fn is_gen8_adreno_chip(chip_id: u32) -> bool {
++    chip_id == ADRENO830_CHIP_ID || chip_id == ADRENO830_CHIP_ID_KGSL || chip_id == ADRENO840_CHIP_ID
+ }
+ pub const ADRENO740_GMEM_BASE: u64 = 0x0000_0000_0100_0000;
+ pub const ADRENO740_GMEM_BYTES: u32 = 3_145_728;
+@@ -29,6 +41,52 @@ pub const GOP_SCANOUT_REFRESH_HZ: u32 = 120;
+ pub const GOP_SCANOUT_STRIDE_BYTES: u32 = 12_192;
+ pub const GOP_SCANOUT_TOTAL_BYTES: u32 = 24_774_144;
+ 
++// SM8750 / Adreno 830 (`a8xx_gen1`) hardware constants (Elden A830 delta 79eaf1d, MIT)
++// verified against Mesa `85fda3b36405` (`freedreno_devices.py`) and Elden KMD (`A830Regs.h`).
++pub const ADRENO830_CHIP_ID: u32 = 0x4405_0000;
++pub const ADRENO830_CHIP_ID_KGSL: u32 = 0x4405_0001;
++pub const ADRENO830_GMEM_BASE: u64 = 0x0000_0000_0400_0000; // 64 MiB aligned
++pub const ADRENO830_GMEM_BYTES: u32 = 12 * 1024 * 1024; // 12 MiB (`0x00C0_0000`)
++pub const ADRENO830_UCHE_TRAP_BASE: u64 = 0x0001_FFFF_FFFF_F000;
++pub const ADRENO830_VA_START_DEFAULT: u64 = 0x0000_0000_2000_0000;
++pub const ADRENO830_VA_SIZE_DEFAULT: u64 = 0x0000_0003_E000_0000;
++pub const ADRENO830_NUM_CCU: u32 = 6;
++pub const ADRENO830_NUM_SLICES: u32 = 3;
++pub const ADRENO830_TILE_ALIGN_W: u32 = 96;
++pub const ADRENO830_TILE_ALIGN_H: u32 = 32;
++pub const ADRENO830_TILE_MAX_W: u32 = 16_416;
++pub const ADRENO830_TILE_MAX_H: u32 = 16_384;
++pub const ADRENO830_UBWC_VERSION: u32 = 5;
++pub const ADRENO830_HIGHEST_BANK_BIT: u32 = 16;
++pub const ADRENO830_UBWC_SWIZZLE: u32 = 6;
++pub const ADRENO830_MACROTILE_MODE: u32 = 1;
++pub const ADRENO830_PAGE_BYTES: u32 = 4096;
++
++// OnePlus Pad 4 / SM8850 / Adreno 840 (`a8xx_gen2`) hardware constants: Mesa 85fda3b
++// `freedreno_devices.py:1306-1325` (a8xx_gen2) + `:1396-1415` (the A840 entry) and our kernel's
++// GetDeviceInfo answer (kit2-all1 642f4b87 AGXAccelerator.cpp:1506-1516, hakios_iceland_gpu.c
++// hakios_iceland_gpu_agx_facts: GMEM_RANGE_MIN, UCHE_TRAP_BASE, the [4 GB, 8 GB) window).
++pub const ADRENO840_GMEM_BASE: u64 = 0x0000_0000_0400_0000;
++pub const ADRENO840_GMEM_BYTES: u32 = 18 * 1024 * 1024; // 18 MiB (`0x0120_0000`)
++/// GMEM below the per-CCU carve-out in GMEM mode (Mesa `fd6_gmem_cache.h` `__calc_gmem_cache_offsets`,
++/// chip 8: 6 CCUs x (bv_pos 32 KiB + attr 48 KiB + pos 24 KiB + color 16 KiB + depth 256 KiB)).
++pub const ADRENO840_GMEM_USABLE_BYTES: u32 = 0x00FC_C000; // 16,564,224 B (15.80 MiB)
++pub const ADRENO840_UCHE_TRAP_BASE: u64 = 0x0001_FFFF_FFFF_F000;
++pub const ADRENO840_VA_START_DEFAULT: u64 = 0x0000_0001_0000_0000;
++pub const ADRENO840_VA_SIZE_DEFAULT: u64 = 0x0000_0001_0000_0000;
++pub const ADRENO840_NUM_CCU: u32 = 6;
++pub const ADRENO840_NUM_SLICES: u32 = 3;
++pub const ADRENO840_TILE_ALIGN_W: u32 = 96;
++pub const ADRENO840_TILE_ALIGN_H: u32 = 32;
++pub const ADRENO840_TILE_MAX_W: u32 = 16_416;
++pub const ADRENO840_TILE_MAX_H: u32 = 16_384;
++pub const ADRENO840_UBWC_VERSION: u32 = 6;
++pub const ADRENO840_HIGHEST_BANK_BIT: u32 = 16;
++pub const ADRENO840_UBWC_SWIZZLE: u32 = 6;
++pub const ADRENO840_MACROTILE_MODE: u32 = 1;
++pub const ADRENO840_REG_SIZE_VEC4: u32 = 128;
++pub const ADRENO840_PAGE_BYTES: u32 = 4096;
++
+ #[repr(u32)]
+ #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+ pub enum BackendKind {
+@@ -218,10 +276,14 @@ pub enum PixelFormat {
+     Depth16Unorm = 250,
+     Depth32Float = 252,
+     Stencil8 = 253,
++    Depth24Stencil8 = 255,
+     Depth32FloatStencil8 = 260,
++    X24S8Uint = 262,
+     YCbCr420v = 500,
+     YCbCr420f = 501,
+     YCbCrP010 = 502,
++    Bgr10XrUnorm = 554,
++    Bgr10XrSrgb = 555,
+ }
+ 
+ #[repr(C)]
