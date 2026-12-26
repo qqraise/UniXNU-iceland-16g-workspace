@@ -118,6 +118,13 @@ fastboot boot "$OUT/boot/boot.img"
 - [ ] 失败时设备应经 PSCI `SYSTEM_RESET`（`0x84000009`）自动回 Android；900E 则长按电源强制
       重启回 fastboot。异常现场切回 Android 采集 `rawdump` 后再分析。
 
+> **run-12 经验（2026-12-26）**：屏幕停在 UEFI 最后一帧（`SecurityLock::LockType`）**不等于内核挂起**。
+> 新 boot.img（kernel `3a32af9c…`）实测：内核 headless 启动并跑到完整用户态约 200s（loginwindow/
+> WindowServer/Safari/WiFi/触摸均活跃），但显示未接管面板。判定内核状态以 **rawdump 哈希**为准：
+> 与基线字节一致 = 内核零写入（挂在交接前）；哈希变化 = 内核已写入（解析日志定位）。采集命令见 §11。
+> 长按电源键触发的是**干净关机路径**（用户态 `shutdown` → `kern.willshutdown=1` → 10s 看门狗 →
+> `reboot_kernel` → PSCI `SYSTEM_RESET`），非硬断电——电源键路径正常。
+
 ## 4. Gate 1.5（用户态进桌面）
 
 - [ ] UFS `OS`/`SystemOS`/`Data` 挂载成功（`native-source-storage=1`、`native-ufs-root=1`、
@@ -181,3 +188,9 @@ fastboot boot "$OUT/boot/boot.img"
   天然可回退）；若已写专用 `unixnu` 分区，Android 侧不受影响，无需还原 GPT。
 - 失败现场采集顺序：屏幕日志 → `rawdump`（切回 Android 后）→ kernel_args 逐项二分
   （先关 `dpu-*`/`gpu-*` 新参数定位）。
+- `rawdump` 采集（GPT[11]，LBA 49736..51783，2048×4096 B）：
+  ```sh
+  adb exec-out "su -c 'dd if=/dev/block/sda bs=4096 skip=49736 count=2048'" \
+    > inputs/gate-evidence-ipados27/rawdump-$(date +%Y%m%d-%H%M)-*.bin
+  ```
+  头部 magic `OPD2513LOG01`，LOG body 自 offset 4096，长度 = header u32@40（`log_bytes`）。
