@@ -57,3 +57,19 @@
 2. `./scripts/build-full.sh --init-data`（+ 首次 `STEPS="userdata"`）产出完整 boot.img；
 3. 按 runbook 备份 → 刷专用分区 → `fastboot boot` → Gate 2 四项验收
    （13.5 GiB 内存 / 内置盘属性 / Go 压测 / PSCI 回 Android `_b`）。
+
+
+## 5. 真机 Gate 2 验收结果（2026-12-26）
+
+- **启动方式**：原厂分区备份后，仅使用 `fastboot boot boot.img` 临时内存启动（未刷写 `boot`/`vendor_boot`/GPT；Android 活跃槽位保持 `_b`）。
+- **桌面与交互**：macOS 27.3 (`26C5035r`) 自动登录到未锁定桌面；`gui/501` Aqua 会话、Finder/Dock/WindowServer 正常；触摸/背光正常；Wi-Fi 未启用；蓝牙键盘可配对并正常输入（用户实测）。
+- **内存**：`sysctl hw.memsize = 14,313,046,016` 字节（13.33 GiB）。板级高 DDR 窗口为 13.50 GiB，XNU 可见值扣除 `owned_memory_outside_reserved`（`0xb0000000:0x08000000` Wi-Fi DMA 128 MiB、`0xac000000:0x00100000` Audio/ADSP DMA 1 MiB）及保留窗口/guard 后约 13.33 GiB。
+- **磁盘**：`diskutil list` 中 Data 物理盘为 `(internal, physical)`（该次启动为 `/dev/disk4`，随虚拟盘镜像顺序变化）；`diskutil info /System/Volumes/Data`：`Device Node /dev/disk5s1`、`Protocol UFS`、`Device Location Internal`、`Removable Media Fixed`、`Writable=true`、容量 137.4 GB（128 GiB）、Volume UUID `26E316A3-00CA-4187-A3AE-BD704CDF5F03`。
+- **Go 并发压测**：64 worker × 3 分钟（两次独立启动）：6.10e9 次 Go 循环、1.22e9 次 cgo/libSystem 调用（触发 dyld shared cache 缺页与 Go SIGURG 抢占）、954 次 `/usr/bin/true` 子进程、累计分配约 1.95 TB；两次均 `PASS`/`rc=0`，无 SIGURG 或内核崩溃。
+- **PSCI 重启与回退**：桌面苹果菜单“重新启动”触发 `[power] kern.willshutdown=1` 与 10 s willshutdown watchdog → `reboot_kernel` → `PE_halt_restart type=1 off=1 reset=1`，稳定回到 Android `_b`，无 900E。
+- **Data 持久化**：`~/gate2-persist-check.txt` 连续 3 次启动追加 3 段记录，`gate2-created-token.txt` 首启 token 保持不变；`unixnu` SHNGDATA overlay 跨启动持续累积（present pages 680392 → 698102 → 703202）。
+- **验收期间修复**：
+  1. **自动登录卡锁屏**：macOS 屏幕锁定后把 `autoLoginUserScreenLocked=1` 写入 `/Library/Preferences/com.apple.loginwindow.plist`，下次自动登录仍停锁屏；已通过启动脚本清零该键并持久化 `pmset` 不息屏。
+  2. **关机阶段 AMFI panic**：`AMFI: failed to create OSDictionary copy: 14 @OSEntitlements.cpp:863` 根因为 4 KiB DEBUG 内核对 `unixnu_kernel_stack_shift` 硬编码 14（而 32 KiB 栈 + 3 guard pages 需 64 KiB 对齐，shift=16）；新增 `patches/xnu-12377/iceland-stack-align.patch`（`stack_addr_mask = roundup_pow2(kernel_stack_size + ptoa(3)) - 1`，动态写入 `unixnu_kernel_stack_shift`），修复后 v3 启动 rawdump 无 EARLY_PANIC。
+  3. **蓝牙键盘**：接入 sheng macOS 27.3 蓝牙用户态（`scripts/build-bluetooth-userspace.py` 生成补丁版 `bluetoothd` + `BlueTool` + `QcaBTType0.dylib`，经上游 `macos-addon-sbin.patch` union-mount 到 `/usr/sbin`、`/usr/lib`，CDHash 入 Owner TrustCache）；空口日志 `iceland-bt: H4 bridge active=1 ... tx=4715 rx=143228`、BlueTool `powerReq=1`、LE 连接间隔收紧到 7.5 ms，键盘可连接并正常输入。
+- **证据路径**：rawdump 与启动日志在 `inputs/gate2-evidence/`（`rawdump-20261226-002647-gate2auto-v3-stackfix.txt`、`rawdump-20261226-004224-bluetooth-userland.txt` 等）；持久化 Data 分析在 `/tmp/iceland-overlay-tool/`（机器本地）。

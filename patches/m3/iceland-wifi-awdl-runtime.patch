@@ -1,6 +1,8 @@
+diff --git a/package/wifi/IcelandWifiRuntime.cpp b/package/wifi/IcelandWifiRuntime.cpp
+index 58158a5..b318031 100644
 --- a/package/wifi/IcelandWifiRuntime.cpp
 +++ b/package/wifi/IcelandWifiRuntime.cpp
-@@ -45,8 +45,16 @@
+@@ -45,9 +45,17 @@ void iceland_wifi_probe(void);
  void iceland_wifi_pcie_quiesce(void);
  void iceland_wifi_runtime_wake(void);
  void sheng_wifi_wake(void);
@@ -10,14 +12,43 @@
 +bool iceland_wifi_net_power_on(void) __attribute__((weak_import));
  int iceland_peach_cold_reset_retrain(void);
  }
-+
+ 
 +// Phase M3: default no-op for the Bluetooth/AWDL channel-6 coexistence hook. If a Bluetooth
 +// build provides sheng_bt_set_awdl_coex(), its strong definition overrides this weak one.
 +extern "C" __attribute__((weak)) void sheng_bt_set_awdl_coex(int active) { (void)active; }
- 
++
  namespace {
  constexpr uint64_t kGcc    = 0x00100000ULL;
-@@ -464,6 +472,10 @@
+ constexpr uint64_t kTlmm   = 0x0f100000ULL;
+@@ -164,13 +172,17 @@ void pLog(int level, const char *line) {
+     static uint32_t nLog = 0;
+     const bool important = (level <= 4) ||
+                            (level <= 6 && (hasSubstr(line, "peach ") || hasSubstr(line, "wifi-net: join") ||
++                                           hasSubstr(line, "wifi-net: scan") || hasSubstr(line, "wifi-net: power") ||
++                                           hasSubstr(line, "wifi-net: leave") || hasSubstr(line, "wifi-net: explicit") ||
++                                           hasSubstr(line, "wifi-net: state op") || hasSubstr(line, "wifi-net: event ") ||
+                                            hasSubstr(line, "wifi-net: link") || hasSubstr(line, "wifi-net: dhcp") ||
+                                            hasSubstr(line, "wifi-net: en0 ") || hasSubstr(line, "wifi-net: tx ") ||
+                                            hasSubstr(line, "wifi-net: rx no ") || hasSubstr(line, "wifi-net: buffers live") ||
++                                           hasSubstr(line, "wifi: radio ") || hasSubstr(line, "wifi: regdom ") ||
+                                            hasSubstr(line, "wifi: rx ") || hasSubstr(line, "wifi: triggering")));
+     if (important || (level <= 6 && nLog < 240u)) {
+         iceland_power_log("ath12k[%d]: %s\n", level, line);
+-        nLog++;
++        if (!important) nLog++;
+     }
+ }
+ 
+@@ -423,7 +435,7 @@ void wifiWorker(void *arg, wait_result_t) {
+         pNowNs, pBootNs, pBusyDelayUs, _disable_preemption, _enable_preemption
+     };
+     static const struct nw_wifi_events ev = {
+-        onScanDone, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr
++        onScanDone, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr
+     };
+     nw_wifi_set_platform(&plat);
+     nw_wifi_set_events(&ev);
+@@ -464,6 +476,10 @@ void wifiWorker(void *arg, wait_result_t) {
      uint64_t nextLinkLogMs = 0ULL;
      uint64_t rxWdMovedMs = 0ULL, rxWdPassMs = 0ULL, rxWdKickMs = 0ULL;
      uint32_t rxWdFrames = 0u, rxWdScans = 0u;
@@ -28,7 +59,7 @@
      uint64_t sliceStarted = pNowNs();
  
      for (;;) {
-@@ -479,6 +491,11 @@
+@@ -479,6 +495,11 @@ void wifiWorker(void *arg, wait_result_t) {
              if (mode >= 3u) {
                  iceland_power_log("iceland-wifi: Phase 3 attaching en0 data plane (IcelandWifiNet)\n");
                  sheng_wifi_net_start(st.mac);
@@ -40,7 +71,20 @@
              }
              if (opd2513_ufs_heartbeat_flush) opd2513_ufs_heartbeat_flush(mode >= 3u ? "wifi-phase3-en0" : "wifi-phase2-mission");
          }
-@@ -549,14 +566,42 @@
+@@ -489,9 +510,10 @@ void wifiWorker(void *arg, wait_result_t) {
+             nw_wifi_control_stats_get(&cs);
+             if (cs.active_session > 0ULL && ctlUpMs == 0ULL) {
+                 ctlUpMs = now;
+-                iceland_power_log("iceland-wifi: Phase 2 supplicant control session active\n");
++                iceland_power_log("iceland-wifi: supplicant control session active (session=%llu)\n",
++                                  static_cast<unsigned long long>(cs.active_session));
+             }
+-            if (ctlUpMs != 0ULL && (now - ctlUpMs >= 1000ULL)) {
++            if (mode == 2u && ctlUpMs != 0ULL && (now - ctlUpMs >= 1000ULL)) {
+                 scanRequested = true;
+                 const int sRc = nw_wifi_scan(nullptr, 0);
+                 iceland_power_log("iceland-wifi: Phase 2 2.4/5GHz scan requested rc=%d\n", sRc);
+@@ -549,14 +571,42 @@ void wifiWorker(void *arg, wait_result_t) {
              } else if (rxWdMovedMs && (now - rxWdMovedMs) >= 15000ULL && (now - rxWdKickMs) >= 30000ULL) {
                  rxWdMovedMs = now;
                  rxWdKickMs = now;
@@ -85,7 +129,7 @@
          if (!busy) {
              if (gMsiAttached) {
                  const unsigned wait = nw_wifi_wait_ms(200u);
-@@ -627,6 +672,8 @@
+@@ -627,6 +677,8 @@ extern "C" int iceland_peach_cold_reset_retrain(void) {
  }
  
  extern "C" void iceland_wifi_pcie_quiesce(void) {

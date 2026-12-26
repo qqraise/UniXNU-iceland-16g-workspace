@@ -62,6 +62,18 @@ elif [ "$fetch_rc" -ne 0 ]; then
   exit "$fetch_rc"
 fi
 
+echo "==> Applying OPD2513 WCN7860 + QDSS patch set to Ath12kWifi tools/patches..."
+patch="$WS_ROOT/patches/m3/iceland-ath12k-wcn7860.patch"
+if git -C "$ATH_DIR" apply --reverse --check "$patch" >/dev/null 2>&1; then
+  echo "    $(basename "$patch"): already applied"
+elif git -C "$ATH_DIR" apply --check "$patch" >/dev/null 2>&1; then
+  git -C "$ATH_DIR" apply "$patch"
+  echo "    $(basename "$patch"): applied"
+else
+  echo "ERROR: $(basename "$patch") does not apply cleanly to $ATH_DIR" >&2
+  exit 1
+fi
+
 echo "==> Compiling Ath12kWifi kernel objects into $ATH_OUT..."
 cd "$TREE"
 PYTHONPATH="$TREE/scripts" python3 "$WS_ROOT/checkouts/UniXNU-sheng/scripts/build-ath12k-wifi.py" "$ATH_DIR" "$ATH_OUT"

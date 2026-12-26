@@ -134,7 +134,7 @@ def main():
         except ValueError:
             return False
         top = rel.parts[0] if rel.parts else ''
-        return not (top.startswith('mesa-') or top.startswith('native-metal-'))
+        return not (top.startswith('mesa-') or top.startswith('native-metal-') or top.startswith('adreno-metal-'))
     if args.archives:
         checked = [Path(p).resolve() for p in args.archives]
     else:

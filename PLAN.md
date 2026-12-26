@@ -8,9 +8,9 @@
 
 > **总体进度（2026-12-26 更新）**：
 > - **Phase 1（§四）**：**全部完成（Gate 1.1–1.5 真机全通 ✅）**——Run-19 实机首次渲染 Apple Logo，Run-20/21 成功进入 3392×2400 横屏 iPadOS 27.0.1（`24A446`）SpringBoard 主屏并显示完整系统图标；128 GiB `SHNGDATA v1` 持久化数据稳定运行，USB `Apple Inc. iPad`（`0x05ac:0x12ab`）在线，且与 `sda16` `0..144.33 GiB` 的 macOS 27.3 双系统无损共存。
-> - **Phase 2（§五）**：**Gate 2.1 ✅ + Gate 2.2 ✅**（真实 `NT36536` 触控固件下载、坐标上报及 Run-21 修复 `IcelandHidProbe.cpp` 后底部边缘上滑进入主界面已通）；**Gate 2.3 部分完成**（主屏 App 图标点击尚无响应，待采 Run-21 `rawdump` 及 Phase 3 GPU 加速排查）。
+> - **Phase 2（§五）**：**Gate 2.1 ✅ + Gate 2.2 ✅**（真实 `NT36536` 触控固件下载、坐标上报及 Run-21 底部边缘上滑进入主界面已通）；**Gate 2.3 回归待复测**：Run-27 的设置项点击无响应，`hid_rc=0` 不足以证明 UI 收到触控；新 payload 已改用 `touch-split=1` 独立 digitizer 服务，尚待实机验证。
 > - **Phase 3（§六）**：内核侧（KMD/DPU/背光）文件级完成，**文件级门禁全绿**（build #5 + check-undef + check-pac 168/168 AGXAccelerator 槽）；**Gate 3.1–3.4 需真机**；§6.3 用户态 Metal 路线 A/B 决策推迟至 Gate 3.1 真机轮。真实 GPU 固件哈希已采纳（commit `e4b8eb6`），blob 待真机拉取。
-> - **Phase 4（§七）**：**文件级已完成、离线门禁全绿；真机 Gate 4.1–4.5 待设备验证**（build r4 EXIT=0，check-pac / check-undef 双门通过，见 §7.7）。
+> - **Phase 4（§七）**：**文件级完成、离线门禁通过；Gate 4.1–4.5 尚无本轮真机验收**。Run-27 后 WCN7860 补丁已编入本轮 kernel/payload/boot.img；完整哈希和检查结果见 §7.7。
 > - macOS 27.3 优化线（M0~M5）另见 [`plan_macos.md`](plan_macos.md)：M0–M5 离线工作全部完成（M5 验收报告 12 项缺陷已全部修复并离线复验，commit `0d84f8f`/`7dcb3b5`），各真机 Gate 待执行。
 
 ---
@@ -175,7 +175,7 @@
 
 > **阶段目标**：接入联咏 `NT36536` 级联 SPI 多点触控与 SPMI 物理电源/音量键，使 iPadOS 27 锁屏解锁、SpringBoard 滑动与应用点击可用。
 >
-> **状态（2026-12-25）**：文件级实施**全部完成**，Gate 2 全量构建 + **Gate 2.1 ✅**（check-pac 586 slots / 207 槽 HID vtable 全配 / 0 untyped PAC、check-undef 0 missing）；**Gate 2.2/2.3 待真机**。详见 `.todo-phase2.md`。
+> **状态（2026-12-26 更新）**：Gate 2.1 离线构建/PAC 检查通过；Gate 2.2 HID 报告已到驱动但 Gate 2.3 的设置项点击回归待复测。Run-27 显示 combined HID 报告返回 `hid_rc=0`，但不能证明 backboard/UIKit 收到可操作触控；下一轮以独立 digitizer 服务（`touch-split=1`）验证。详见 `.todo-phase2.md` 与 §7.7。
 
 ### 5.1 闭源输入与组件恢复
 - [x] 准备本机 OPD2513 触控固件：`inputs/touch-fw/FW_NT36536_HUAXING.img`（来自原厂 `odm:/firmware/tp/25926/`，Git 外；载荷 `258,176 B`，Run-20/21 实机下载验证 `PID=0x01f1 ver=0x15`）。
@@ -211,7 +211,7 @@
 - [x] **Gate 2.1（编译与 PAC vtable）**【文件级 ✅】：`build_touch` 对 `11IOHIDDevice` 全部槽位 PAC discriminator 校验 100% 通过，`XnuPrelink` 无未解析符号——Gate 2 全量构建通过 + check-pac 586 slots / 0 untyped PAC + check-undef 0 missing（`.todo-phase2.md`）。
 - [x] **Gate 2.2（硬件初始化与坐标上报）**：内核日志确认 `NT36536` 固件下载成功、触点坐标上报正常且无 SPI 超时/中断风暴。
   - 记录（Run-20/21，2026-12-26）：Run-20 `rawdump` 验证 `NT36536` 硬件扫描与 `rot=1` 横屏坐标正确（`PID=0x01f1 ver=0x15`，`event #1..#27`）；Run-21 修复 `IcelandHidProbe.cpp`（移除 `!XNU_TARGET_OS_OSX` 下 `displayUUID` 判据导致的无限属性刷屏、改为 2 ms `digitizerPairGuard` 并在注册后 10 s 退出、移除冗余 `registerService()`、注册 `NativeHidPowerKey`）并在 `IcelandTouchProbe.cpp` 增加 HID/edge 诊断计数，实机已能通过底部边缘上滑手势进入主界面。
-- [ ] **Gate 2.3（SpringBoard 真机交互）**【基本完成】：Run-23..26 在 Phase 3 GPU 加速下，主屏滑动、App 启动与交互（设置 / 照片 / 地图 / 小组件）均已实机验证流畅；仅剩物理电源/音量键复测。
+- [ ] **Gate 2.3（SpringBoard 真机交互）**【回归待复测】：Run-23..26 曾验证主屏滑动、App 启动及设置/照片/地图/小组件交互；Run-27 用户报告设置按钮不响应。Run-27 的 HID submit 返回成功不构成 UI 点击证据；下一轮改用 `touch-split=1` 独立 digitizer service 后复测点击、滑动与按键。
 
 ### 5.5 Phase 2 进度记录（2026-12-24：文件级实施全部完成，Gate 2 / Gate 2.1 全绿）
 
@@ -305,7 +305,7 @@
 
 > **阶段目标**：按“网络 → 音频 → USB/电源 → 进阶外设 → Apple 生态”顺序分批启用剩余子系统，每接入一个子系统单独验证回归，避免多变量耦合排错。
 >
-> **状态（2026-12-25）**：**文件级已完成，离线门禁全绿；真机门（Gate 4.1~4.5）待设备**。离线构建 r4 EXIT=0（`kernel.macho` sha256 `3a32af9ca6f76165a7f417db9d59a9169be5a0dd957e3fa41199edc19e8af68d`），check-pac / check-undef 双门通过（见 §7.7 记录）。全部 Phase 4 源与补丁落在 tracked `device-ipados27/` overlay（`checkouts-ipados27/` 为 gitignored 工作副本）。闭源固件 blob（Wi-Fi/BT/ADSP/video）未拉取；§7.6 AppSync 补丁**暂缓**（理由见 §7.6 记录），`ios-auth-compat=1` 已入 board（有真实读取者），其余生态参数待补丁落地。macOS 优化线（`plan_macos.md` M3/M4）已在 `checkouts/` 侧落地其中 wifi/platform-sleep/pm-lowpowermode 等价物，可作 iPadOS 侧参考，但本节清单保持独立。
+> **状态（2026-12-26 更新）**：**文件级完成；Gate 4.1~4.5 仍未通过**。Run-27 后已把 WCN7860/QDSS 支持接入 iPadOS Ath12k 构建，并在 board 启用 `wifi=5`、`touch-split=1`；kernel、payload、boot.img 已重建（哈希和静态门禁见 §7.7）。新 payload 含两个启动参数且 `hardware_tested=false`。macOS Gate 4 记录不用于本节验收；§7.6 AppSync 补丁仍暂缓，离线构建不关闭 Gate 4.1~4.5。
 
 ### 7.1 Wi-Fi 7（`WCN7860`）与蓝牙（`QUP3 SE5`）
 - [ ] **提取闭源固件**（见 `proprietary-files.txt`）：
@@ -322,6 +322,7 @@
   - [ ] 合入 `fuxi-bluetooth-runtime.patch` 与 `scripts/build-bluetooth-userspace.py`（`bluetooth_target = "ios27"`）。【暂缓至硬件轮】
 - [x] 启动参数追加：`"wifi=5"`, `"bluetooth=1"`（稳定后再试 `"awdl=1"`）。【board 实为 `wifi=5`/`bt=1`；`awdl` 未加】
   - 记录（2026-12-25，构建 r4 EXIT=0）：**文件级完成**。`build_wifi.py` 双目标化（去 `-DXNU_TARGET_OS_OSX=1` 选 iPadOS 路径；`assoc_event27`/`assoc_request27` 结构源码已保留，`iceland-wifi-association-event.patch` 无需迁入，见 §4.3 记录）；ATH12K 按 pin `aa9a1b02…`（`repos-ipados27.env` `ATH12K_COMMIT`）编译 128 对象，stamp 与 pin 匹配、对象复用不重编；Wi-Fi PCIe0+WCN7860+SMMU+Ath12kWifi+IcelandWifiNet 共 130 对象；蓝牙 `build_bluetooth.py` 恢复（`qbt_tty.c`+`IcelandBluetoothProbe.cpp`，QUP3-SE5，2 对象，无 `26C5035r` ABI 依赖）；`IcelandWcnPower.cpp`（WCN786x RPMh 6-rail + `pmh0104 bt_en`）随 power 构建恢复；`iceland-wifi-dma-normal-nc.patch` 已入 series；board 实增 **`wifi=5`/`bt=1`**（iceland 读取 `bt=` 而非 `bluetooth=`，`awdl` 未加）。版本偏差最小修复：`IcelandWifiNet.cpp` `gEvents` 第 8 字段补 `nullptr`（不迁 macOS HW-checksum——ipados27 XNU 无 `mbuf_set_csum_performed`/`NW_CSUM`）；scan-names 区 `0x600`→`0x900`（对齐 pinned sheng `WifiScan.h`）；`IcelandWifiRuntime.cpp` 同步补第 8 个 `nullptr`——两文件已固化入 overlay `device-ipados27/package/wifi/`，随 sync 持久。**待真机/后续**：闭源固件提取、`fuxi-wifi-launchd-cache`+用户态脚本未迁入（硬件轮再议）、关于本机 `en0` MAC 显示、开关重扫恢复、`awdl=1`。
+  - Run-27 根因与修复（2026-12-26）：rawdump 显示 endpoint `17cb:110e`，Ath12k 的已编译 Wi-Fi 7 PCI 表只有 `1107/1109/1112`，`pci_register_driver()` 因无匹配返回 `-ENODEV`（日志 `-19`），尚未进入 MHI/QRTR/扫描。iPadOS builder 原先漏用了工作区已有的 `iceland-ath12k-wcn7860.patch`；现已接入 `build-ath12k-tuna-ipados27.sh`，补入 WCN7860 HW2.0 与 QDSS 下载改动。重建后对象源码含 `0x110e`，归档中的 `w7_pci.o` 与新构建对象 SHA-256 一致。Run-11 对照日志曾确认相同设备进入 MHI 并加载固件；当前仍待新镜像真机验证，不据此关闭 Gate 4.1。
 
 ### 7.2 音频（SM8850P ADSP + 6×`TFA9866` + 麦克风）
 - [ ] **提取闭源固件**：`adsp.mdt`、`adsp_dtbs.elf`、`adspr.jsn`、`adsps.jsn`、`adspua.jsn`；保留 `[payload.adt]` 低端音频 DMA 窗口 `0xac000000:0x00100000`。
@@ -363,6 +364,9 @@
 
 ### 7.7 Phase 4 验收关卡（Gate 4.1 ~ Gate 4.5）【离线门全绿；真机门全部待设备】
 - 离线门记录（2026-12-25，构建 r4 EXIT=0）：`kernel.macho` sha256 `3a32af9ca6f76165a7f417db9d59a9169be5a0dd957e3fa41199edc19e8af68d`（28,369,760 B，`iceland_ipados27_4k/kernel/kernel.macho`）；**check-pac** 通过（1189 vtable 槽位、AGXAccelerator 168/168、235 Mach-O 对象、0 untyped PAC 指针）；**check-undef** 通过（15 归档、87880 内核符号、0 missing strong/weak；1246 duplicate 均为 corecrypto namespaced-archive 对，仅 INFO）。日志：`check-undef-verify.log`（EXIT=0 独立复核）。r3 暴露的 4 个 stale stub 重复符号（`iceland_soc_max_temp_deci`/`iceland_battery_temp_deci`/`iceland_gpu_activity_notify`/`iceland_pm_lpm`）已在 `build-iceland-adreno840.py` 移除，r4 转绿。
+- Run-27 后离线重建（2026-12-26）：board clone 已同步 `touch-split=1`；Ath12k 重编 128 个对象，WCN7860 PCI ID `0x110e` 分支进入最终 `libNativeLegacyDisplay.late.a`（归档内 `w7_pci.o` SHA 与新对象相同）。Prelinked kernel SHA-256 `7fd25f098ebc8ec9bbe6d423f3a94fb8a2d1ab538ba94f27cd538a0b0476386a`（99,549,184 B）；payload SHA-256 `0f5175ea66150623abf463280a35aa9c4a9ad1f54a881acd00ae882da1d7e087`（200 MiB），args 含 `touch-split=1`/`wifi=5`；boot.img SHA-256 `e90b1f7eb6405fe54ad825335a91f82360aa3d3542c2f15e70e49eb7349ece8b`（52,514,816 B）。Reports 标记 `hardware_tested=false`。静态门禁：inputs 11/11；PAC 1189 槽、236 Mach-O 对象、0 untyped PAC（本次未传 kernelcache，AGX 168 槽子门跳过）；undef 17 archives、0 missing strong/weak；UEFI text/16GB DTB 0 failure、0 warning。未执行 fastboot/刷写/切槽；新镜像仍待真机验收。
+- Run-27 用户报告设置按钮点击无响应。rawdump 有 78 个触控变化报告且 `hid_rc=0`，combined HID 驱动的 digitizer 属性在服务创建后由 guard 修改；该返回码只证明 HID submit 成功，不证明 backboard/UIKit 已路由点击。board 下一轮启用现有 `touch-split=1` 路径，由独立 Digitizer/Touch Screen 服务从创建时声明正确 usage；需复测点击/滑动，Gate 2.3 保持待验证。Run-27 Wi-Fi 在 `ath12k_wifi7_pci_init()` 处以 `-19` 结束，与缺少 PCI ID `0x110e` 一致；没有扫描结果，不能作为 Gate 4.1 通过证据。
+- Run-26 iPadOS 部分遥测（`inputs/gate-evidence-ipados27/rawdump-20261226-run26.bin`，仅记低层启动状态）：SM8850P 双簇 DVFS active、Iris VPU 4.0 ready、DWC3 XDCI 到 `READY stage=12`（当时 UCSI `conn=0`）；WCD9395/SWR2 与麦克风 AudioReach DMA stream 已 open/MEM_MAP，但 `mic run=0`，且播放测试 `wrSent=52/wrDone=46`、SCK/WS/data clocks 与 TDM 状态全为 0；未见 ADSP worker 日志，蓝牙 H4 `active=0 fw=0`。因此不构成真实音频播放/录音、USB 主机/电脑连接、蓝牙配对、视频解码或电源休眠验收；该 Run-26 关联的旧 payload 也没有 `wifi=5`，不能用于新 Wi-Fi gate。
 - [ ] **Gate 4.1（网络与蓝牙）**【待真机】：WCN7860 稳定连接 2.4/5 GHz Wi-Fi（Safari 浏览 + 开关重连正常，关于本机显示 `en0` MAC），蓝牙可配对耳机/键鼠。
 - [ ] **Gate 4.2（音频）**【待真机】：6 扬声器立体声播放无爆音、硬件音量键与控制中心音量同步调节，麦克风可录制语音备忘录。
 - [ ] **Gate 4.3（USB 与电源）**【待真机】：连接电脑可被 `pymobiledevice3` 识别并抓取实时 `syslog`，外接 U 盘可读；电量百分比与充电状态实时更新，息屏休眠 10 分钟后按电源键正常唤醒、无 watchdog 复位。

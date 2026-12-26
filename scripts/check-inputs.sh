@@ -111,6 +111,17 @@ else
 fi
 
 echo ""
+echo "=== 2d. WCN7860 Wi-Fi Board/Regulatory Firmware (vendor/firmware_mnt/image/peach) ==="
+WIFI_DIR="${ICELAND_WIFI_FW_DIR:-$WS_ROOT/inputs/wifi-fw}"
+if [ -f "$WIFI_DIR/peach/bdwlan.elf" ] || [ -f "$WIFI_DIR/peach/regdb.bin" ]; then
+  WIFI_PEACH="$WIFI_DIR/peach"
+else
+  WIFI_PEACH="$WIFI_DIR"
+fi
+check_sha "$WIFI_PEACH/bdwlan.elf" "b51db68389a12012d87d00b7173346683a089981c2cd436d46bb005e7ed37b74" "peach/bdwlan.elf"
+check_sha "$WIFI_PEACH/regdb.bin" "5d115d782d89689bd79f9992aafd60ef8f7b079c5f6d59dc24131962debcfe14" "peach/regdb.bin"
+
+echo ""
 echo "=== 3. UEFI Qualcomm Proprietary DXEs (from stock xbl/uefi) ==="
 if [ -d "$UEFI_BIN/QcomPkg/Drivers" ]; then
   cnt="$(find "$UEFI_BIN/QcomPkg/Drivers" -name '*.inf' | wc -l | tr -d ' ')"

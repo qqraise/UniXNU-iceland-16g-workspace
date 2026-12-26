@@ -80,6 +80,12 @@ if [ -f "$TREE/scripts/make-macos-data-seed.py" ]; then
   fi
 fi
 
+echo "==> M3 fix: WCN7860 Wi-Fi hardware definition + QDSS download + add-on firmware staging"
+ATH_DIR="$WS_ROOT/checkouts/UniXNU-sheng/drivers/Ath12kWifi"
+apply_patch "$WS_ROOT/patches/m3/iceland-ath12k-wcn7860.patch" "$ATH_DIR" "ath12k:WCN7860+QDSS"
+apply_patch "$WS_ROOT/patches/m3/iceland-wifi-firmware-stage.patch" "$ICELAND_DIR" "stage-wifi-firmware"
+apply_patch "$WS_ROOT/patches/m3/iceland-wifi-supplicant.patch" "$ICELAND_DIR" "build-wifi-userspace"
+
 echo "==> M3 static gate: vmm-hide / ADT identity / first-init / AWDL + Ath12kWifi features"
 M3_PY="/opt/homebrew/bin/python3"
 [ -x "$M3_PY" ] || M3_PY=python3

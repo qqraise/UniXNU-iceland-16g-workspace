@@ -286,13 +286,19 @@ kernel_args = [
   "offline-hid-home=1",
   "touch=4",
   "touch-hid=1",
+  # Publish a dedicated Digitizer/Touch Screen service before backboardd matches it;
+  # Run-27 accepted reports on the combined keyboard+digitizer path but taps did not work.
+  "touch-split=1",
   "buttons=1",
   "aks=1",
   "aks-sls=3",
   "smp=1",
   "armcpu-spi-ipi=1",
   "armcpu-self-ipi=1",
-  # Phase 4: peripheral enable switches (wifi=5 temporarily removed for Gate 1.4/1.5 noise-free bring-up).
+  # Phase 4: network and Bluetooth. Wi-Fi was held off during Gate 1.4/1.5
+  # bring-up; the now-bootable Phase 3 baseline enables full WCN7860 mode 5
+  # (PCIe, Ath12kWifi, scan and en0 data plane) for Phase 4 validation.
+  "wifi=5",
   "bt=1",
   # Audio (NativeIOA2Audio + ADSP) and USB (DWC3): adsp= / audio= / usb=.
   "adsp=2",
@@ -347,6 +353,12 @@ skip_setup = true
 # apfs_boot_util addon is not built (macOS-only, docs/reference/configuration.md).
 boot_shims = false
 trust_components = ["StaticTrustCache", "Cryptex1,SystemTrustCache"]
+# Phase 4: WCN7860 BDF/regdb firmware + native ios27 wpa_supplicant + merged launchd cache.
+firmware_tools = ["scripts/stage-wifi-firmware.py"]
+wifi_tool = "scripts/build-wifi-userspace.py"
+wifi_target = "ios27"
+wifi_launchd_cache = true
+wifi_bin_prefix = "wifi-bin"
 
 [package]
 unixnu = "../UniXNU"

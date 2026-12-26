@@ -135,20 +135,26 @@
 - [x] **Gate 1 验收**：纯开源全量编译（UEFI 组件 + XNU 4K 内核 + `Ath12kWifi` + 全部开源静态库）通过，0 补丁冲突、0 未解析核心符号。*（`./scripts/build-opensource.sh` 退出码 0；pure open-source 模式下闭源 GPU 固件缺失时使用零长度 fallback，native-only 内核未 prelink；真机启动前需按 `check-inputs.sh` 补齐真实 GPU/触控固件，详见 [`docs/phase-m0-notes.md`](docs/phase-m0-notes.md)）*
 
 ### Phase M1：UEFI 16GB 闭环与真机无损冷启基线
-- [x] **补齐 16GB UEFI 闭源输入（脚本与接线就绪，实机提取待执行）**：已落地 `scripts/extract-opd2513-uefi-inputs.sh`（DXE 树按 DXE.inc 全量校验安装、UEFIExtract 解包、FDT 从 `--fdt`/`--vendor-boot`/`--adb` 提取并做 16GB 内存节点校验、GPU/触控固件拉取）；`apply-uefi-16gb-memmap.sh` 生效，`iceland-assert-no-halt.patch` 已接入 board.toml `[firmware] patches`（KMUIPRO 仓库位于 `Resources/Patches/`），并补齐 `{uefi}/Binaries/iceland` 包路径。真实闭源输入需用户本机提取，见 [`docs/phase-m1-notes.md`](docs/phase-m1-notes.md)。
+- [x] **补齐 16GB UEFI 闭源输入（已在本机提取并通过 `check-inputs.sh` 9/9 门禁）**：已落地 `scripts/extract-opd2513-uefi-inputs.sh`（DXE 树按 DXE.inc 全量校验安装、UEFIExtract 解包、FDT 从 `--fdt`/`--vendor-boot`/`--adb` 提取并做 16GB 内存节点校验、GPU/触控固件拉取）；`apply-uefi-16gb-memmap.sh` 生效，`iceland-assert-no-halt.patch` 已接入 board.toml `[firmware] patches`（KMUIPRO 仓库位于 `Resources/Patches/`），并补齐 `{uefi}/Binaries/iceland` 包路径。本机已提取的真实闭源输入（GPU/触控/视频固件、DXE 树、16GB FDT、`unique_chip_id`）与验收证据见 [`docs/phase-m1-notes.md`](docs/phase-m1-notes.md) §5。
 - [x] **固化构建避坑**：`scripts/checks/check-uefi-text.py` 自动剥离 icelandPkg UTF-8 BOM（实测 7 个文件带 BOM）、校验 DXE_Heap 16GB 契约与 DBI_Dump/FD_Reserved 零重叠、校验 bootimg dtb 16GB 内存节点（拒绝 12GB FDT）；`panic_screen` 因 iceland 低异常向量占用入口 cave 按 plan 允许默认关闭（改走 `iceland-early-panic-diag` UFS 日志），并修复 26C5035r 8 参 panic funnel 的覆盖检查 fixture。
-- [ ] **拉取 IPSW 与构建完整镜像（预链接已完成，完整镜像待闭源输入）**：`unixnu.local.toml` 已配置（本地 IPSW + dtb）；`ipsw fetch` 成员已提取；`./unixnu build prelink` 产出 137 MiB `MH_FILESET` 预链接内核（基于 M0 占位固件归档，真机前须以真实固件重建）。`scripts/build-full.sh` 已就绪：严格输入门禁 → 内核预链接 → payload（`--init-data` 独立 Data UUID）→ bootimg；待补齐 GPU/触控固件、DXE 树、16GB FDT、`unique_chip_id` 后执行。
-- [ ] **Gate 2 验收**：备份原厂分区后执行 `fastboot boot boot.img`（流程见 [`docs/phase-m1-gate2-runbook.md`](docs/phase-m1-gate2-runbook.md)）：
-  - 正常进入 macOS 27.3 桌面，`hw.memsize` 显示约 `13.5 GiB`；
-  - `diskutil list` 显示 `/System/Volumes/Data` 为 `(internal, physical)`；
-  - 运行 Go 并发压测工具（如 `go test` / `gh` / `hugo`）无偶发崩溃；
-  - PSCI 重启可稳定返回 Android Slot B（无 900E 崩溃）。
+- [x] **拉取 IPSW 与构建完整镜像**：本地 IPSW（macOS 27.3 `26C5035r`）、16GB FDT、Qualcomm DXE 树、真实 GPU/触控/视频/蓝牙固件、传感器 registry 与 `unique_chip_id` 均已就位（`./scripts/check-inputs.sh` 9/9 OK）；`./scripts/build-full.sh` 完成内核预链接（`kernel.macho` sha256 `22abb92e...`）、payload 与 `boot.img`（当前镜像 sha256 `9e801508...`）。期间修复内核栈对齐硬编码（`iceland-stack-align.patch`，AMFI GOT 槽 `unixnu_kernel_stack_shift` 按 4 KiB 页下 `roundup_pow2(kernel_stack_size + ptoa(3))` 动态计算为 16）并接入 macOS 27.3 蓝牙用户态（补丁版 `bluetoothd`/`BlueTool`/`QcaBTType0.dylib`）。
+- [x] **Gate 2 验收**（2026-12-26 真机通过，证据归档 `inputs/gate2-evidence/`，记录见 [`docs/phase-m1-notes.md`](docs/phase-m1-notes.md) §5）：
+  - 备份原厂分区后仅通过 `fastboot boot boot.img` 无损启动，正常进入 macOS 27.3 桌面，自动登录、触摸、背光与蓝牙键盘可用；
+  - `sysctl hw.memsize = 14,313,046,016` 字节（约 13.33 GiB；13.5 GiB 高 DDR 窗口扣除板级 DMA 保留 128 MiB 等后为 XNU 可见值）；
+  - `diskutil info /System/Volumes/Data`：Data 卷 `disk5s1` 所在物理盘为 `(internal, physical)`，`Internal=true`、`Protocol=UFS`、`Removable=false`、`Writable=true`；
+  - Go 并发压测两次 3 分钟高强度运行 0 崩溃（6.1e9 次循环、1.22e9 次 cgo/shared-cache 调用、954 个子进程、累计分配约 1.95 TB，`rc=0`）；严格 ≥30 分钟长稳可作为后续稳定性复测补充；
+  - 苹果菜单重启经 PSCI 稳定返回 Android Slot B（无 900E；willshutdown watchdog 10 s 后 `PE_halt_restart type=1`）；跨 3 次启动验证 Data 持久化（同 token 追加 3 段记录）；关机阶段 AMFI stack-shift panic 已修复且最后一次启动 rawdump 无 panic。
 
 ### Phase M2：GPU 用户态双路线、Hang 恢复与外接 DP 完善
-- [ ] **GPU 用户态产物构建**（构建链/补丁已集成，宿主缺依赖待产出）：新增 [`repos-m2.env`](repos-m2.env)（`iceland-gpu-userland@eec4c5de`）与 [`scripts/build-gpu-userland.sh`](scripts/build-gpu-userland.sh)，支持 `--route native`（UniXNU/NativeMetal 纯原生主路线）与 `--route turnip`（Mesa+metal2vulkan+AdrenoMetal，`--no-replay`），应用 `patches/m2/gpu-userland/` 三份补丁（含 rebase 到 AdrenoMetal `a28c12e` 的 `agx-mac-profile=1`/`agx-mac-fetch=0` Mac GPU profile）；其余参考补丁已上游等价。本机 `--check` 确认 pin/补丁通过，但宿主缺 rustup 1.98.0+rust-src 与 Mesa 编译器静态库，尚未实际产出 `NativeAdrenoMetal.bundle`，详见 [`docs/phase-m2-notes.md`](docs/phase-m2-notes.md)。
+- [x] **GPU 用户态产物构建**：本机已具备 `rustup/cargo 1.98.0 + rust-src`、`glslang`、`bison`、`flex 2.6.4`、Mesa 源码 pin（`85fda3b3`）与编译器归档生成能力；`./scripts/build-gpu-userland.sh --check` 与 `--route turnip --check` 均通过。运行时已实际产出并启动 `NativeAdrenoMetal.bundle`（`Contents/MacOS/NativeAdrenoMetal` + `libvulkan_freedreno.dylib` + `gpu-build.json`，4 KiB 页 ad-hoc 签名纳入 Owner TrustCache），由 `agx-mac-profile=1` / `ci-mps=0` 的 Turnip/m2v 路线在真机桌面验证。详见 [`docs/phase-m2-notes.md`](docs/phase-m2-notes.md) §2、§9。
 - [x] **GPU 容错与调度**：已移植并离线通过编译门禁（真机验证见 Gate 3）：`IcelandGpuPower.cpp` 实现 warm-reset `icelandGpuRestart()` 并注册 `native_adreno_set_restart`，接入 `NativeAdrenoPublish` 500 ms hangcheck → `NativeAdrenoSubmit::recover`（upstream 已有仅跳过 guilty job、其余任务按原 fence 重放语义）；`NativeAdrenoSubmit::wait` 增加 `iceland_gpu_fence_deadline_notify` 弱钩子，DCVS 在 deadline 前 3 ms 将 GPU floor 翻倍（50 ms 窗口，受热/LPM 上限约束，`iceland-gpu-fboost=1` 默认开）。
 - [x] **外接 DP 补齐**：基线已含 DPA1/2/3（CTA-861 EDID、SDP/ACR/level、ADSP 图谱与 macOS DisplayPort 音频设备，48 kHz 2ch 16-bit LPCM）；本阶段补齐 HBR3（8100 速率/serdes/ACR×3/MMCX nominal/失败回退 HBR2）、宽屏 >2560（`icedpo_4k` 默认开：LM+DMA 对 + `MERGE_3D` + `DATABUS_WIDEN`，`pclk/2`）与非供电扩展坞 VBUS `icebatt_otgfast`（仅 UCSI sink+contract 保持 veto），见 [`docs/phase-m2-notes.md`](docs/phase-m2-notes.md) 与 [`docs/phase-m2-gate3-runbook.md`](docs/phase-m2-gate3-runbook.md)。
-- [ ] **Gate 3 验收**：120/144Hz UBWC 6.0 桌面流畅、Safari/Flutter/截屏无花屏、GPU 异常恢复不拖死桌面、USB-C 外接显示器双屏+音频可用。（待项目机构建 GPU 用户态 bundle 与真实输入 boot.img 后按 runbook 执行）
+- [ ] **Gate 3 验收**（2026-12-26 部分通过，证据与限制见 [`docs/phase-m2-notes.md`](docs/phase-m2-notes.md) §9）：
+  - [x] 120Hz 桌面流畅、窗口拖动/WebGL（Safari `Gate3-WebGL.html`）无花屏：`vsync=120` + GOP GPU presenter 路径，`[fb] vsync=(hz=120 +600/5s drop=0)`；
+  - [x] GPU 异常恢复不拖死桌面：`gpu-hang-test` 故意死循环 compute 后进程退出 0，桌面继续响应并可正常重启（rawdump 在测试时刻出现 GPU 计数重置后继续渲染；`[adreno recovery]`/`hang restart` IOLog 尚未写入 rawdump，待补直证）；
+  - [ ] 120/144Hz **UBWC 6.0 零拷贝直扫**（`dpu-direct=1` + `dpu-ubwc-ws=1`）当前与 macOS GUI 会话不兼容：启动卡 40%，`gui/501` 未建立、WindowServer 未打开 GPU（`opens=2 opener=kernel_task`）；已通过 v2/v3 A/B 隔离为直扫路径自身问题，待修；
+  - [ ] USB-C 外接 DP 双屏 / HBR3 与宽屏 / DP 48 kHz LPCM 音频 / 非供电扩展坞 VBUS：本机暂无 DP Alt Mode 显示器/扩展坞硬件，未实测；工作镜像暂未启用 `icedp_*` 参数；
+  - [x] 回归：触控/背光/蓝牙键盘/Data 持久化/苹果菜单 PSCI 重启回 Android `_b` 正常。
 
 ### Phase M3：Wi-Fi 7 / AirDrop、Apple 账号与系统安全认证
 - [x] **无线增强**：基于 pinned `Ath12kWifi@aa9a1b0`（70× 快速扫描补丁、主线 cfg80211/mac80211 的 HE/EHT、block-ack/TWT 路径）与 `UniXNU-sheng@7ef6081` 的 `WifiAwdl.cpp` + `ShengEthernet.cpp` awdl0 支持，开机参数 `awdl=1` 发布 `awdl0`（`IO80211P2PInterface` / `AirLink` / `IFEF_AWDL` / IOUC 共享事件环）；RX 批处理上限 64→128 帧并接入 RX/TX 硬件校验和卸载（`NW_CSUM_*` → `nw_wifi_tx_packet_ex`）；`IcelandWifiRuntime.cpp` 新增 `icewifi_recover` 板级恢复（2 分钟内 3 次 RX 停滞 → `nw_wifi_power` radio power-cycle，等价 mzakamin WMI-hang 兜底）。见 [`docs/phase-m3-notes.md`](docs/phase-m3-notes.md) §2。

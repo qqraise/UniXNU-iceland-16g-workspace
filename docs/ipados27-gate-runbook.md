@@ -172,7 +172,7 @@ fastboot boot "$OUT/boot/boot.img"
 
 ## 6. Gate 2.3（SpringBoard 真机交互）
 
-- [x] 触摸滑动解锁、切换主屏、点击“设置”并上下滚动：Run-23..26 已实机验证主屏滑动及设置、照片、地图、小组件交互流畅。
+- [ ] 触摸滑动解锁、切换主屏、点击“设置”并上下滚动：Run-23..26 曾验证通过，但 Run-27 设置项点击无响应，故回归未通过。下一轮使用 `touch-split=1` 独立 digitizer 服务复测；HID submit 成功本身不算 UI 点击证据。
 - [ ] 物理电源键可息屏/亮屏或呼出关机界面；音量键弹出音量条（ADT buttons 节点 +
       `buttons=1`/`offline-key-events=1`）。
 

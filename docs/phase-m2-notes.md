@@ -202,3 +202,66 @@ macOS DisplayPort 音频设备 `iceland_dpa_dev_*`），以及 `icedpa=0x40` 设
 - 已同步更新 `patches/m2/iceland-gpu-hang-recovery-fboost.patch` 与
   `checkouts/UniXNU-iceland/package/adreno840/IcelandGpuPower.cpp`；`apply-m2-fixes.sh`、
   `build-opensource.sh`、`check-pac.py`、`check-undef.py`、`check-publishable.sh --all` 全绿。
+
+
+## 9. Gate 3 真机验收进展（2026-12-26）
+
+当前工作镜像（120Hz 已知可用配置，`boot.img` sha256 `61bb41c8...70e3ec`，参数 `991/1000` 字节）：
+`vsync=120`、`fb-gpu=1`、`ca-triple-buffer=1`、`gpu-metal=1`、`gpu-addon=1`、`gpu-bundle-system=0`、
+`agx-mac-profile=1`、`ci-mps=0`、`iceland-gpu-dcvs=1`，未启用 `dpu-direct`/`dpu-ubwc-ws`/`icedp_*`。
+
+### 9.1 已验证通过项
+
+- **120Hz 桌面渲染**：进入 macOS 27.3 桌面；`[fb]` 日志 `vsync=(hz=120 +600/5s drop=0)`、
+  `gpres=(off=... done=...+200/5s fail=0)`，GPU 由 WindowServer/loginwindow/Finder/Dock/
+  System Settings/WebKit 等客户端正常打开（`opens` 44–50）；用户实测窗口拖动、Mission Control、
+  `Gate3-WebGL.html`（旋转彩色三角形）**流畅、无花屏**。
+- **GPU 用户态**：Turnip/m2v `NativeAdrenoMetal.bundle` 从 boot add-on 正常挂载（`gpu-build.json`
+  turnip source `85fda3b3...`、component `a28c12ee2ab`），`gpu-metal=1` 下 DCVS/IRQ/提交正常
+  （`gpu live` 1173–1200 MHz，`irq` 正常，无提交卡死）。
+- **GPU 挂死测试**：测试镜像附加 `/Users/Shared/unixnu-test/gpu-hang-test`（ObjC Metal 程序，
+  `newLibraryWithSource` 编译无限循环 compute shader，`while(flag[0]==0)`）。用户运行后进程
+  `exit status=0`，桌面保持可操作并随后通过苹果菜单正常重启；rawdump 在测试时刻（约 t=150s）
+  `[gpu] live ... sub=4973 ... ret=4972` → `t=153s sub=0(+4294962323) ret=0` → `t=156s sub=5609`，
+  对应 `NativeAdrenoRing::restart(completed)` 后的计数重置与后续渲染继续。注：`icelandGpuRestart`
+  使用 `IOLog`，未进入 UFS rawdump 文本环，`[adreno recovery]`/`hang restart` 行未直接归档；
+  后续如需严格直证，可把这两行改走 `iceland_power_log` 或从 terminal 重定向 `gpu-hang.log` 保存。
+- **回归**：触控事件（event #1..#45+）、蓝牙键盘（`iceland-bt: H4 bridge active=1 ... tx=... rx=...`）、
+  背光 `KTZ8869`、`hw.memsize=14,313,046,016`、Data 卷 `(internal, physical)`、苹果菜单重启
+  `PE_halt_restart type=1 off=1 reset=1` 回 Android `_b`（无 900E）均正常。
+- **用户态构建门禁**：`./scripts/build-gpu-userland.sh --check` 通过；`--route turnip --check` 通过；
+  `check-undef.py` 已修复 host GPU plugin 归档误报，现在 `0 missing strong / 0 missing weak`。
+
+### 9.2 未通过 / 待解决项
+
+1. **DPU 13.0 UBWC 零拷贝直扫（`dpu-direct=1` + `dpu-ubwc-ws=1`）与 macOS GUI 会话不兼容**：
+   - 2026-12-26 v1（`dpu-direct=1 dpu-ubwc-ws=1 icedp=191 icedp_s3=1 icedp_out=3 icedpa=0x79`）
+     与 v3（仅 `dpu-direct=1 dpu-ubwc-ws=1`，无 `icedp_*`）均在约 40% 启动进度卡住；
+   - rawdump 显示 `icedpu: ACTIVE zero-copy DPU 13.0 direct scanout bank=3 ... frames .../100ms`、
+     `[fb] vsync=(hz=120 +600/5s)`、`px=(nz=2 mid=0x0)`，但 `[fb] val=0 xfer=0 dir=0 gpres=0`；
+     `[gpu] live ... opens=2 opener=kernel_task`，`launchd.log` 无 `gui/501` 会话，
+     `WindowServer`/`loginwindow` 虽被拉起但未完成自动登录/未打开 GPU。
+   - v2 去掉这两个参数后同参数（`vsync=120`）立即恢复正常桌面，故已隔离为直扫路径自身问题
+     （非 120Hz、非 DP 参数；注意 v3 为腾出 1000 字节还移除了 `ethernet=1`/`buttons=1`，v1 亦移除，
+     下一步若继续排查可直接恢复后再确认）。
+   - 后续方向：在 `NativeLegacyDisplay` 直扫启动后（`startDirect()` 设置 `directOn`/`icelandDpu`）
+     对比非直扫模式，确认 `IOMobileFramebuffer` 对外属性/swap 校验（`validateSwap` 要求
+     `offline-legacy-validate=1`）与 WindowServer 打开/自动登录之间缺失的环节；也可先测试
+     `vsync-lock=1`（device record 中标注的搭配）或关闭 `fb-gpu=1` 的对照。
+2. **USB-C 外接 DP/音频/扩展坞 VBUS**：本机暂无 DP Alt Mode 显示器/扩展坞，无法执行
+   `phase-m2-gate3-runbook.md` §3.3–3.5 的 HBR3/HBR2 回退、>2560 宽屏、48 kHz LPCM 音频、
+   非供电 dock VBUS 上电验收；待硬件到位后启用 `icedp=191 icedp_s3=1 icedp_out=3 icedpa=0x79`
+   （需同时解决或绕过直扫路径；`icedpo` 需要 `dpu-direct=1` 的显示 SMMU bank）。
+3. **截屏**：`/usr/sbin/screencapture -x` 在 LaunchAgent 会话中返回
+   `could not create image from display`，未生成自动截图文件；需检查 TCC Screen Recording
+   授权或改由 Terminal 交互授权后复测 `Cmd+Shift+3`。
+
+### 9.3 证据归档
+
+- `inputs/gate3-evidence/fastboot-boot-macos-gate3-v2-vsync120-20261226-060030.log`
+- `inputs/gate3-evidence/rawdump-20261226-060933-gate3-v2-vsync120.txt`（120Hz 正常桌面 + GPU hang test）
+- `inputs/gate3-evidence/fastboot-boot-macos-gate3-v3-dpudirect-20261226-061819.log`
+- `inputs/gate3-evidence/rawdump-20261226-062411-gate3-v3-dpudirect-stuck40.txt`（直扫卡 40%）
+- `inputs/gate3-evidence/rawdump-20261226-010848-gate3-stuck40.txt`（直扫+DP 参数卡 40%）
+- 持久化 Data 还原（本机 `/tmp/iceland-overlay-tool/`）：`gate3 agent` 日志、`gate3-system.log`、
+  `gpu-hang-test` 二进制、桌面 `Gate3-WebGL.html` 等。

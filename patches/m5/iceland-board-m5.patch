@@ -18,12 +18,22 @@
    "0xb0000000:0x08000000", # IcelandWifiRuntime kWifiDmaPa (128 MiB Peach DMA arena)
  ]
  packed_data_ramdisk = true
-@@ -208,7 +210,7 @@
+@@ -208,7 +210,17 @@
  # Phase M4: stage the machine-local vpu40_2v.mbn and signed camera CoreMediaIO
  # userland into the single main boot add-on under /private/var/ngpu/firmware/.
  # build-boot-runtime.py then appends every camera CDHash to owner trust cache.
 -firmware_tools = ["scripts/stage-video-firmware.py", "scripts/stage-camera-userland.py"]
-+firmware_tools = ["scripts/stage-video-firmware.py", "scripts/stage-camera-userland.py", "scripts/stage-sensor-registry.py", "scripts/stage-m5-userland.py", "scripts/stage-bluetooth-firmware.py"]
++firmware_tools = ["scripts/stage-video-firmware.py", "scripts/stage-camera-userland.py", "scripts/stage-sensor-registry.py", "scripts/stage-m5-userland.py", "scripts/stage-bluetooth-firmware.py", "scripts/stage-wifi-firmware.py"]
  trust_components = ["StaticTrustCache", "Cryptex1,SystemTrustCache", "Cryptex1,AppTrustCache"]
++# Phase M6: Bluetooth userland. The upstream macOS macos-addon-sbin patch
++# union-mounts the add-on sbin/ and lib/ over /usr/sbin and /usr/lib, so the
++# system jobs start the patched bluetoothd/BlueTool and it loads QcaBTType0.
++bluetooth_tool = "scripts/build-bluetooth-userspace.py"
++bluetooth_target = "macos27"
++# Phase M3: Ath12kWifi userspace wpa_supplicant (/private/var/ngpu/bin/unixnu-wpa_supplicant
++# + /Library/LaunchDaemons/org.unixnu.wifi.supplicant.plist) connecting to org.unixnu.wifi.control.
++wifi_tool = "scripts/build-wifi-userspace.py"
++wifi_target = "macos27"
++wifi_bin_prefix = "bin"
  
  [package]
