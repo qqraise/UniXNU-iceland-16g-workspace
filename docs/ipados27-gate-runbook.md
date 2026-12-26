@@ -125,6 +125,16 @@ fastboot boot "$OUT/boot/boot.img"
 > 长按电源键触发的是**干净关机路径**（用户态 `shutdown` → `kern.willshutdown=1` → 10s 看门狗 →
 > `reboot_kernel` → PSCI `SYSTEM_RESET`），非硬断电——电源键路径正常。
 
+> **run-13/14 经验（2026-12-26）**：prelinked MH_FILESET 内核（含 IPSW kernelcache kexts）首遇
+> `AMFI: No PMGR?`（@ConfigurationSettings.cpp:392）——payload root 契约需 `kernel_args pmgr=2`
+> （board ADT 保持真实 iPad17,3 身份，无 `vmm-present`；`pmgr_symbol=""`）。AMFI 修复后（run-14，
+> boot.img `cae4fb3f…`）下一障碍为 `Failed to mount root device`（@IOKitBSDInit.cpp:1001）且全程零
+> `IcelandUfs:` 日志——根因是 defconfig 缺 `CONFIG_XNU_NATIVE_UFS=y` 致 `NativeUfs` personality
+> 不编译（判别子：macOS kernel.macho `NativeUfsRoot`=1 vs ipados27=0）。修复：加 flag + 存储归档
+> 拷贝为 `build/sheng-ufs/libShengUfs.a` 由 baseline 单次 force-load（**禁止双重 force-load**，
+> `ld: 1 duplicate symbols` 实证致命）。修复必须落在 `device-ipados27/` overlay 源（`apply-phase1-fixes.sh`
+> 会覆盖设备仓库副本）。详见 PLAN.md §4.6 run-13/14 记录。
+
 ## 4. Gate 1.5（用户态进桌面）
 
 - [ ] UFS `OS`/`SystemOS`/`Data` 挂载成功（`native-source-storage=1`、`native-ufs-root=1`、

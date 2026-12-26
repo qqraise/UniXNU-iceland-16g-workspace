@@ -3,7 +3,8 @@
 #   1. merged .config regeneration (overlay defconfig -> cached .config)
 #   2. UEFI package (EDK II: UniXNU.efi, UniXNUDxe.efi, DarwinBoot.efi, ...)
 #   2b. Ath12kWifi objects (Phase 4 Wi-Fi; reuse-or-build against the pinned commit)
-#   3. XNU 12377 4 KiB kernel (patch series + open-source archives, --skip-prelink)
+#   3. XNU 12377 4 KiB kernel (patch series + open-source archives, prelinked
+#      MH_FILESET with the IPSW kernelcache kexts — run-13 display fix)
 # Mirrors scripts/build-opensource.sh (macOS 27.3 lab) minus its macOS-only env
 # (ICELAND_MACOS_SDK); GPU firmware stays optional. The Wi-Fi archive builder
 # (device-ipados27/package/wifi/build_wifi.py) consumes ICELAND_ATH12K_OBJS_DIR.
@@ -54,9 +55,11 @@ else
   echo "    Reusing existing Ath12kWifi objects in $ICELAND_ATH12K_OBJS_DIR"
 fi
 
-echo "==> [3/3] Building XNU 12377 kernel (4 KiB pmap, patches + open-source archives, --skip-prelink)..."
+echo "==> [3/3] Building XNU 12377 kernel (4 KiB pmap, patches + open-source archives, prelinked MH_FILESET)..."
 set +e
-./unixnu build kernel --jobs "$JOBS" --skip-prelink -D "$DEVICE"
+# Prelink embeds the IPSW kernelcache kexts (IOMobileGraphicsFamily etc.) so the
+# kernel carries a kext catalog; the IPSW comes from unixnu.local.toml [build].ipsw.
+./unixnu build kernel --jobs "$JOBS" -D "$DEVICE"
 kernel_rc=$?
 set -e
 

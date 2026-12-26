@@ -294,7 +294,13 @@ OSDefineOperatorMethods(IOBlockStorageDevice)
     archive = out / 'libIcelandSourceStorage.a'
     archive.unlink(missing_ok=True)
     subprocess.run(['xcrun', 'ar', 'rcs', str(archive), *map(str, objects)], check=True)
-    print(f'SUCCESS IcelandSourceStorage: {archive} ({archive.stat().st_size} B) + root-policies.bin ({len(bundle)} B)')
+
+    # Copy to the standard XNU_NATIVE_UFS archive path consumed by
+    # build-xnu-4k-baseline.sh (mirrors the macOS track wiring model).
+    sheng_out = tree / 'build/sheng-ufs/libShengUfs.a'
+    sheng_out.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(archive, sheng_out)
+    print(f'SUCCESS IcelandSourceStorage: {archive} ({archive.stat().st_size} B) -> {sheng_out} + root-policies.bin ({len(bundle)} B)')
 
 
 if __name__ == '__main__':

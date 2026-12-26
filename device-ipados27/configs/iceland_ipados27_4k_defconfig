@@ -4,7 +4,12 @@ CONFIG_XNU_NATIVE_CS_HASH_CACHE=y
 CONFIG_XNU_CRYPTO_BOOTSTRAP="source"
 CONFIG_XNU_DT_PANIC_REGION=y
 CONFIG_XNU_ARMVIRT_PLATFORM=n
-CONFIG_XNU_EXTRA_LD_ARCHIVES="-Wl,-force_load,{tree}/build/iceland-source-storage/libIcelandSourceStorage.a -Wl,-force_load,{tree}/build/iceland-touch-hid/libIcelandTouchHid.a"
+# NativeUfs personality (KernelConfigTables) is gated by XNU_NATIVE_UFS; the
+# baseline force-loads build/sheng-ufs/libShengUfs.a (copied from
+# libIcelandSourceStorage.a by build-iceland-source-storage.py), so the storage
+# archive must NOT also be listed in EXTRA_LD_ARCHIVES (duplicate force-load).
+CONFIG_XNU_NATIVE_UFS=y
+CONFIG_XNU_EXTRA_LD_ARCHIVES="-Wl,-force_load,{tree}/build/iceland-touch-hid/libIcelandTouchHid.a"
 CONFIG_XNU_KERNEL_CHAINED_FIXUPS=y
 # The boot image carries the signed policy headers; their hash tables are userdata objects.
 CONFIG_XNU_SOURCE_STORAGE_TABLES="userdata"
