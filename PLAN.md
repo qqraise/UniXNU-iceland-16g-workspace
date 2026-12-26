@@ -143,6 +143,13 @@
     - **check-undef.py**（路径通用，未改）：13 个 archive，**0 缺失 strong、0 缺失 weak**，仅 corecrypto namespaced/non-namespaced 重复 INFO。Gate 1.3 的“0 核心类未解析符号”达成。
 - [ ] **Gate 1.4（无损内存冷启）**【待真机】：`fastboot boot boot.img` 后 UEFI 交接 DarwinBoot，屏幕输出 verbose 日志，8 核拉起无早期 MMU/PAC panic（异常则切回 Android 采集 `rawdump`）。
   - 准备记录（run-10，2026-12-25）：严格重建 EXIT=0（全量对齐 macOS 验证轨：board.toml 包序 `Silicon/Qualcomm` 先于 `Binaries/iceland`、新 QcomPkg 复制、`Gic-Spurious.patch` 迁入 MuPatches、`vm_compression_limit=655360`、MassStorage 去重——`SiliciumPkg` 侧 `MsBootOptionsLib` INF/C 对齐 macOS，MassStorage 引导项由 QcomPkg `PlatformBootOptionsLib` 提供）；payload 200 MiB + `SILICIUM_UEFI.fd` 生成，Data seed 复用（UUID `5F56F1C2-…`，seed sha256 `cf929969…`）；三文件门禁 `--track ipados` 全绿（check-pac 586 槽 / check-undef 0 missing / check-uefi-text 0 failure）；`boot.img` 12,029,952 B（`$OUT/boot/boot.img`，FDT sha `e55b1778…`）。**待设备进入 fastboot 后执行 `fastboot boot`**。
+  - 真机记录（run-11 前奏，2026-12-26 09:20/09:27 两次复跑，均 EXIT=0）：`fastboot boot` 后屏幕停在 `SecurityLock::LockType`（UEFI 最后一帧，`CapsuleRuntimeDxe.c:230` 正常固件日志——macOS 轨同位置继续推进），设备无响应、无自动复位；长按回安卓 `_b`。两次 rawdump 与 v6 macOS 基线字节一致（`inputs/gate-evidence-ipados27/rawdump-20261226-0927-*.bin`，log_bytes=288669）→ **内核零 UFS 写入**，确认挂在 UEFI→内核交接之前/之中。
+  - 诊断（run-11，2026-12-26）：
+    - 固件侧排除：两轨 FD 内容实际一致（`FVMAIN.Fv.txt` 字节一致 51 条目；60 个 ipados-only Ffs 目录为构建中间产物，未进 shipped FD；`FVMAIN_COMPACT` 仅 264 B TAKEN_SIZE 差异）；BootShim 两轨字节一致；DTB 两轨一致（`e55b1778…`）→ 分叉源不在 fd/shim/DTB。
+    - **发现 shipped 内核链陈旧**：被测 boot.img（Dec 25 20:03，12,029,952 B，sha `780e2829…`）内嵌的是旧内核 `2145e759…`（payload.json），而当前 `kernel/kernel.macho`（Dec 25 22:21，`--skip-prelink` native-only 重建）为 `3a32af9c…`（28,369,760 B，MH_EXECUTE，`kernel.json` mode=native-only / prelink_skipped=true / boot_verified=false）——三者互不相同。macOS 轨链完整一致（prelinked MH_FILESET 146 MB，含 kext closure，已到桌面）。
+    - 块级分析：macOS 压缩 payload 68.5 MiB（172/200 块 >10KB）vs ipados 9.3 MiB（仅 27 块有真实数据）——与 28 MB native-only 内核（无 kext）一致，非"内核缺失"缺陷。
+    - prelink 历史：Dec 24 失败（`kernel.failed.json`：missing IOPCIFamily×2 位点 + IOHIDFamily/WatchdogTimer 位点不在策略内；302/324 stub 超额；prelink.log double-bind 338 冲突）；run-2 曾以 `os_overrides` 移除策略晋升 MH_FILESET（98 MB），但当前 native-only 重建未再走 prelink。
+  - 重建（run-11，2026-12-26，EXIT=0）：`./unixnu build payload -D ../UniXNU-iceland`（复用 Data seed `5F56F1C2…`，seed sha `cf929969…`，无 `--init-data`）→ payload.json kernel_sha 对齐 `3a32af9c…`；`./unixnu bootimg` → **boot.img 13,033,472 B，sha `eb443754…`**（fd `87fba914…` / dtb `e55b1778…` 不变，kernel 包 blob `c690dbcc…`）；`check-uefi-text.py --track ipados` 复验全绿（0 failure / 0 warning）。**待设备连接后以新 boot.img 复跑 Gate 1.4**。
 - [ ] **Gate 1.5（用户态进桌面）**【待真机】：UFS `OS`/`SystemOS`/`Data` 挂载成功，GOP 软渲染显示进度条并进入 **iPadOS 27.0.1 锁屏 / SpringBoard**。
 
 ---
