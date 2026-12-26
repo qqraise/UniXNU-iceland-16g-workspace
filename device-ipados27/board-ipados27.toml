@@ -303,7 +303,7 @@ kernel_args = [
   # Audio (NativeIOA2Audio + ADSP) and USB (DWC3): adsp= / audio= / usb=.
   "adsp=2",
   "audio=12",
-  "usb=1",
+  "usb=2",
   # Power: CPU frequency scaling. The power core (PE_halt_restart + PSCI off/reset)
   # installs unconditionally in iceland_power_probe; cpufreq=4 enables DVFS.
   # platform-sleep=1 is deliberately NOT set here (macOS parity; the sleep path is a

@@ -164,13 +164,17 @@ void pLog(int level, const char *line) {
     static uint32_t nLog = 0;
     const bool important = (level <= 4) ||
                            (level <= 6 && (hasSubstr(line, "peach ") || hasSubstr(line, "wifi-net: join") ||
+                                           hasSubstr(line, "wifi-net: scan") || hasSubstr(line, "wifi-net: power") ||
+                                           hasSubstr(line, "wifi-net: leave") || hasSubstr(line, "wifi-net: explicit") ||
+                                           hasSubstr(line, "wifi-net: event ") ||
                                            hasSubstr(line, "wifi-net: link") || hasSubstr(line, "wifi-net: dhcp") ||
                                            hasSubstr(line, "wifi-net: en0 ") || hasSubstr(line, "wifi-net: tx ") ||
                                            hasSubstr(line, "wifi-net: rx no ") || hasSubstr(line, "wifi-net: buffers live") ||
+                                           hasSubstr(line, "wifi: radio ") || hasSubstr(line, "wifi: regdom ") ||
                                            hasSubstr(line, "wifi: rx ") || hasSubstr(line, "wifi: triggering")));
     if (important || (level <= 6 && nLog < 240u)) {
         iceland_power_log("ath12k[%d]: %s\n", level, line);
-        nLog++;
+        if (!important) nLog++;
     }
 }
 
@@ -192,16 +196,43 @@ void pDmaFree(size_t, void *p, uint64_t) { wifiArenaFree(p); }
 
 bool boardMac(uint8_t m[6]) {
     uint64_t seed = 0x5041443350524f31ULL;
+    bool haveMac = false;
     if (IORegistryEntry *chosen = IORegistryEntry::fromPath("/chosen", gIODTPlane)) {
-        if (OSData *id = OSDynamicCast(OSData, chosen->getProperty("unique-chip-id"))) {
-            if (id->getLength() >= sizeof(seed)) memcpy(&seed, id->getBytesNoCopy(), sizeof(seed));
+        if (OSData *mac = OSDynamicCast(OSData, chosen->getProperty("mac-address-wifi0"))) {
+            if (mac->getLength() == 6u) {
+                uint8_t tmp[6];
+                memcpy(tmp, mac->getBytesNoCopy(), sizeof(tmp));
+                if ((tmp[0] | tmp[1] | tmp[2] | tmp[3] | tmp[4] | tmp[5]) != 0u && (tmp[0] & 0x01u) == 0u) {
+                    memcpy(m, tmp, sizeof(tmp));
+                    haveMac = true;
+                }
+            }
+        }
+        if (!haveMac) {
+            if (OSData *id = OSDynamicCast(OSData, chosen->getProperty("unique-chip-id"))) {
+                if (id->getLength() >= sizeof(seed)) memcpy(&seed, id->getBytesNoCopy(), sizeof(seed));
+            }
+            uint64_t h = 0xcbf29ce484222325ULL;
+            for (unsigned i = 0; i < 8u; ++i) h = (h ^ ((seed >> (8u * i)) & 0xffu)) * 0x100000001b3ULL;
+            for (unsigned i = 0; i < 6u; ++i) m[i] = static_cast<uint8_t>(h >> (8u * i));
+            m[0] = static_cast<uint8_t>((m[0] & 0xfeu) | 0x02u);
+            chosen->setProperty("mac-address-wifi0", m, 6);
+            haveMac = true;
         }
         chosen->release();
     }
-    uint64_t h = 0xcbf29ce484222325ULL;
-    for (unsigned i = 0; i < 8u; ++i) h = (h ^ ((seed >> (8u * i)) & 0xffu)) * 0x100000001b3ULL;
-    for (unsigned i = 0; i < 6u; ++i) m[i] = static_cast<uint8_t>(h >> (8u * i));
-    m[0] = static_cast<uint8_t>((m[0] & 0xfeu) | 0x02u);
+    if (!haveMac) {
+        uint64_t h = 0xcbf29ce484222325ULL;
+        for (unsigned i = 0; i < 8u; ++i) h = (h ^ ((seed >> (8u * i)) & 0xffu)) * 0x100000001b3ULL;
+        for (unsigned i = 0; i < 6u; ++i) m[i] = static_cast<uint8_t>(h >> (8u * i));
+        m[0] = static_cast<uint8_t>((m[0] & 0xfeu) | 0x02u);
+    }
+    if (IORegistryEntry *wlan = IORegistryEntry::fromPath("/arm-io/wlan", gIODTPlane)) {
+        if (!wlan->getProperty("local-mac-address")) {
+            wlan->setProperty("local-mac-address", m, 6);
+        }
+        wlan->release();
+    }
     return true;
 }
 
@@ -635,6 +666,10 @@ extern "C" void iceland_wifi_probe(void) {
     unsigned mode = 0;
     if (!PE_parse_boot_argn("wifi", &mode, sizeof(mode)) || mode == 0u) return;
     if (__atomic_exchange_n(&gProbeStarted, 1u, __ATOMIC_ACQ_REL)) return;
+    // Publish /chosen/mac-address-wifi0 and /arm-io/wlan/local-mac-address synchronously
+    // before launchd/MobileGestalt evaluates Wi-Fi capabilities for Settings.app.
+    uint8_t earlyMac[6];
+    boardMac(earlyMac);
     thread_t th = nullptr;
     if (kernel_thread_start(wifiWorker, reinterpret_cast<void *>(static_cast<uintptr_t>(mode)), &th) == KERN_SUCCESS) {
         thread_deallocate(th);

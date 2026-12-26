@@ -1,0 +1,61 @@
+diff --git a/bsd/kern/kern_sysctl.c b/bsd/kern/kern_sysctl.c
+--- a/bsd/kern/kern_sysctl.c
++++ b/bsd/kern/kern_sysctl.c
+@@ -7150,3 +7150,31 @@
+ SYSCTL_SCALABLE_COUNTER(_kern, mach_eventlink_handoff_success_count,
+     mach_eventlink_handoff_success_count, "Number of successful handoffs");
+ #endif /* DEBUG || DEVELOPMENT*/
++
++extern size_t opd2513_log_copy(char *dst, size_t max_len);
++
++static int
++sysctl_kern_opd2513_log(__unused struct sysctl_oid *oidp, __unused void *arg1,
++    __unused int arg2, struct sysctl_req *req)
++{
++	size_t want = opd2513_log_copy(NULL, 0);
++	if (req->oldptr == USER_ADDR_NULL) {
++		return SYSCTL_OUT(req, NULL, want);
++	}
++	if (want == 0) {
++		return 0;
++	}
++	char *buf = kalloc_data(want, Z_WAITOK);
++	if (buf == NULL) {
++		return ENOMEM;
++	}
++	size_t got = opd2513_log_copy(buf, want);
++	int error = SYSCTL_OUT(req, buf, got);
++	kfree_data(buf, want);
++	return error;
++}
++
++SYSCTL_PROC(_kern, OID_AUTO, opd2513_log,
++    CTLTYPE_OPAQUE | CTLFLAG_RD | CTLFLAG_ANYBODY | CTLFLAG_LOCKED,
++    NULL, 0, &sysctl_kern_opd2513_log, "S",
++    "OPD2513 live circular kernel/driver log ring");
+diff --git a/pexpert/arm/pe_kprintf.c b/pexpert/arm/pe_kprintf.c
+--- a/pexpert/arm/pe_kprintf.c
++++ b/pexpert/arm/pe_kprintf.c
+@@ -371,6 +371,22 @@
+ {
+ 	opd2513_log_putc(c);
+ 	boot_progress_putc(c);
++}
++
++size_t
++opd2513_log_copy(char *dst, size_t max_len)
++{
++	uint64_t total = __atomic_load_n(&opd_ring_total, __ATOMIC_ACQUIRE);
++	size_t avail = total > (uint64_t)OPD_RING_SIZE ? (size_t)OPD_RING_SIZE : (size_t)total;
++	if (dst == NULL || max_len == 0) {
++		return avail;
++	}
++	size_t n = avail < max_len ? avail : max_len;
++	uint64_t start = total - (uint64_t)n;
++	for (size_t i = 0; i < n; i++) {
++		dst[i] = opd_ring[(uint32_t)((start + i) & (OPD_RING_SIZE - 1U))];
++	}
++	return n;
+ }
+ 
+ static void

@@ -109,6 +109,44 @@ def main():
     plist_path.write_bytes(plistlib.dumps(job, fmt=plistlib.FMT_XML))
     plist_path.chmod(0o644)
 
+    # Also build & sign /usr/libexec/unixnu-logd (read-only HTTP :8099 live log server)
+    # so logs can be pulled directly from live iPadOS without rebooting to Android.
+    logd_src = Path(__file__).resolve().parent / "unixnu_logd.c"
+    if not logd_src.is_file():
+        fail(f"missing live log daemon source: {logd_src}")
+    sdk = subprocess.check_output(["xcrun", "--sdk", "iphoneos", "--show-sdk-path"], text=True, env=env).strip()
+    logd_bin = out / "bin/unixnu-logd"
+    subprocess.run([
+        "xcrun", "--sdk", "iphoneos", "clang",
+        "-target", "arm64e-apple-ios27.0", "-isysroot", sdk,
+        "-O2", "-Wall", "-Werror",
+        str(logd_src), "-o", str(logd_bin),
+    ], check=True, env=env)
+    logd_bin.chmod(0o755)
+    subprocess.run([
+        "codesign", "--force", "--sign", "-", "--pagesize", args.page_size,
+        "--identifier", "org.unixnu.logd",
+        "--entitlements", str(entitlements), str(logd_bin),
+    ], check=True)
+    subprocess.run(["codesign", "--verify", "--strict", str(logd_bin)], check=True)
+    logd_detail = subprocess.run(["codesign", "--display", "--verbose=4", str(logd_bin)],
+                                 check=True, capture_output=True, text=True).stderr
+    logd_match = re.search(r"^CDHash=([0-9a-f]{40})$", logd_detail, re.M)
+    if not logd_match:
+        fail("signed unixnu-logd has no CDHash")
+    logd_job = {
+        "Label": "org.unixnu.logd",
+        "ProgramArguments": ["/usr/libexec/unixnu-logd"],
+        "RunAtLoad": True,
+        "KeepAlive": True,
+        "ThrottleInterval": 3,
+        "UserName": "root",
+        "ProcessType": "Background",
+    }
+    logd_plist = out / "daemons/org.unixnu.logd.plist"
+    logd_plist.write_bytes(plistlib.dumps(logd_job, fmt=plistlib.FMT_XML))
+    logd_plist.chmod(0o644)
+
     files = [path for name in ("bin", "etc/wifi", "daemons")
              for path in sorted((out / name).rglob("*")) if path.is_file()]
     report = {
@@ -116,6 +154,7 @@ def main():
         "target": args.target,
         "page_size": int(args.page_size),
         "cdhash": match[1],
+        "logd_cdhash": logd_match[1],
         "hardware_verified": False,
         "daemons_prefix": "daemons",
         "files": {str(path.relative_to(out)): hashlib.sha256(path.read_bytes()).hexdigest()
@@ -123,7 +162,7 @@ def main():
         "supplicant": json.loads((component / "out/wpa-ios/report.json").read_text()),
     }
     (out / "report.json").write_text(json.dumps(report, indent=2) + "\n")
-    print(f"build-wifi-userspace: staged {out}; pagesize={args.page_size}; CDHash {match[1]}")
+    print(f"build-wifi-userspace: staged {out}; pagesize={args.page_size}; CDHash {match[1]}; logd {logd_match[1]}")
 
 
 if __name__ == "__main__":

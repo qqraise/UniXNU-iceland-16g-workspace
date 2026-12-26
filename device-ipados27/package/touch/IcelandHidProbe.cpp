@@ -177,8 +177,12 @@ void native_hid_live_checkpoint(IOService *device) {
 
 void native_hid_input_observed(unsigned event, int result) {
     if (event < 8u) {
-        native_hid_input_events[event] = native_hid_input_events[event] + 1;
+        uint32_t n = native_hid_input_events[event] + 1u;
+        native_hid_input_events[event] = n;
         native_hid_input_results[event] = result;
+        if (event == 4u && n <= 16u) {
+            iceland_power_log("iceland-hid: button report #%u rc=0x%x\n", n, (unsigned)result);
+        }
     }
 }
 }
@@ -267,11 +271,13 @@ void hidWorker(void *, wait_result_t) {
 
 #if !(defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX)
     unsigned buttons = 0;
+    IOService *powerKey = nullptr;
+    bool pkStarted = false;
     if (started && native_hid_power_key_allocate &&
         PE_parse_boot_argn("buttons", &buttons, sizeof buttons) && buttons == 1u) {
-        IOService *powerKey = native_hid_power_key_allocate();
+        powerKey = native_hid_power_key_allocate();
         const bool pkAttached = powerKey && powerKey->metaCast("IOHIDDevice") && powerKey->init() && powerKey->attach(parent);
-        const bool pkStarted = pkAttached && powerKey->start(parent);
+        pkStarted = pkAttached && powerKey->start(parent);
         if (!pkStarted && powerKey) {
             if (pkAttached) powerKey->detach(parent);
             OSSafeReleaseNULL(powerKey);
@@ -282,6 +288,17 @@ void hidWorker(void *, wait_result_t) {
 
     OSSafeReleaseNULL(resource);
     native_hid_stage = 2;
+#if !(defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX)
+    if (pkStarted && powerKey) {
+        IOSleep(2000);
+        IORegistryEntry *drv = findEventDriver(powerKey, 4);
+        const char *cls = drv && drv->getMetaClass() ? drv->getMetaClass()->getClassName() : "none";
+        iceland_power_log("iceland-hid: NativeHidPowerKey driver=%s ev4=%u rc4=0x%x\n",
+                          cls ? cls : "none",
+                          (unsigned)native_hid_input_events[4],
+                          (unsigned)native_hid_input_results[4]);
+    }
+#endif
     thread_terminate(current_thread());
 }
 }  // namespace

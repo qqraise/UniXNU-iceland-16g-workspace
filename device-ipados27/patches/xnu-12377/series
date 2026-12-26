@@ -29,3 +29,5 @@ cshash-native4k-lazy.patch
 memwired-cs-lazy-page-chunks.patch
 # Mount /private/var/ngpu/xpc -> /System/Library/xpc and /private/var/ngpu/wifi-bin -> /usr/libexec for unixnu-wpa_supplicant.
 sheng-wifi-launchd-cache.patch
+# Export kern.opd2513_log read-only sysctl returning the live 512 KiB kernel/driver log ring.
+iceland-live-log-sysctl.patch

@@ -45,8 +45,9 @@ def build_audio_objects(
     audio_out.mkdir(parents=True, exist_ok=True)
     sheng_pkg = pkg.parents[1] / 'UniXNU-sheng' / 'package'
     require((sheng_pkg / 'GeniI2c.c').is_file(), f'Missing {sheng_pkg / "GeniI2c.c"}')
+    ioa2_root = pkg.parents[1] / 'UniXNU' / 'drivers' / 'NativeIOA2Audio'
 
-    inc_flags = ('-I', str(audio_dir), '-I', str(sheng_pkg))
+    inc_flags = ('-I', str(audio_dir), '-I', str(sheng_pkg), '-I', str(ioa2_root / 'include'))
     c_sources = [
         (sheng_pkg / 'GeniI2c.c', 'GeniI2c.o'),
         (sheng_pkg / 'QcomSmem.c', 'QcomSmem.o'),
@@ -100,7 +101,6 @@ def build_audio_objects(
     # plain ios27-24A446 ABI. Explicit env so the target arch/version are pinned
     # regardless of the caller's environment (the script requires ARCH=arm64e).
     # Recipe: IOPlatformExpert.cpo.json from the assembled tree.
-    ioa2_root = pkg.parents[1] / 'UniXNU' / 'drivers' / 'NativeIOA2Audio'
     ioa2_script = pkg.parents[1] / 'UniXNU' / 'scripts' / 'build-native-ioa2-audio.py'
     require(ioa2_script.is_file(), f'Missing {ioa2_script}')
     ioa2_out = audio_out / 'native-ioa2-audio'
