@@ -24,6 +24,14 @@
 #include <string.h>
 #include "IcelandUfsApi.h"
 
+extern "C" void opd2513_log_putc(char c);
+#define UFS_LOG(fmt, ...) do { \
+    IOLog(fmt, ##__VA_ARGS__); \
+    char _ufs_buf[256]; \
+    snprintf(_ufs_buf, sizeof(_ufs_buf), fmt, ##__VA_ARGS__); \
+    for (const char *_p = _ufs_buf; *_p; ++_p) opd2513_log_putc(*_p); \
+} while (0)
+
 // 24A446 [root] pins (profiles/os/ipados-27.0.1-24A446/profile.toml); kernel.py overrides these
 // via -D from UNIXNU_ROOT_OS_UUID/SHA256 and UNIXNU_ROOT_SYSTEMOS_UUID/SHA256.
 #ifndef ICELAND_OS_VOLUME_UUID
@@ -177,7 +185,7 @@ static int verified_volume_query(dev_t device, const char *expectedUUID, uint8_t
     }
     iterator->release();
     if (!authenticated || matches != 1) {
-        IOLog("IcelandUfs: verified_volume_query(dev=0x%x, expected=%s) FAILED matches=%u auth=%d\n",
+        UFS_LOG("IcelandUfs: verified_volume_query(dev=0x%x, expected=%s) FAILED matches=%u auth=%d\n",
               static_cast<unsigned>(device), expectedUUID ? expectedUUID : "*", matches, authenticated ? 1 : 0);
         if (manifestDigest) bzero(manifestDigest, SHA384_DIGEST_LENGTH);
         return 0;
@@ -277,13 +285,13 @@ int native_verified_block_volume_device(const char *uuid, dev_t *device, char *p
         if (authenticated && matches == 1) {
             *device = candidate;
             strlcpy(path, candidatePath, size);
-            IOLog("IcelandUfs: volume_device(%s) -> %s (dev=0x%x) after %u ms\n",
+            UFS_LOG("IcelandUfs: volume_device(%s) -> %s (dev=0x%x) after %u ms\n",
                   uuid, candidatePath, static_cast<unsigned>(candidate), attempt * 100U);
             return 1;
         }
         IOSleep(100);
     }
-    IOLog("IcelandUfs: volume_device(%s) TIMED OUT after 15000 ms\n", uuid);
+    UFS_LOG("IcelandUfs: volume_device(%s) TIMED OUT after 15000 ms\n", uuid);
     return 0;
 }
 
@@ -311,7 +319,7 @@ int native_ufs_store_open(uint64_t blocks, uint64_t *first_lba, const char **why
     g_data_store_open = true;
     if (first_lba) *first_lba = g_unixnu_first_lba + g_data_store_rel_lba;
     if (why) *why = "ok";
-    IOLog("IcelandUfs: opened persistent Data store at unixnu rel_lba=%llu (%llu blocks = %llu MiB)\n",
+    UFS_LOG("IcelandUfs: opened persistent Data store at unixnu rel_lba=%llu (%llu blocks = %llu MiB)\n",
           g_data_store_rel_lba, blocks, (blocks * 4096ULL) >> 20);
     return 1;
 }
@@ -400,7 +408,7 @@ bool NativeUfs::start(IOService *provider)
 
     g_ufs_io_lock = IOLockAlloc();
     if (!g_ufs_io_lock) {
-        IOLog("IcelandUfs: IOLockAlloc failed\n");
+        UFS_LOG("IcelandUfs: IOLockAlloc failed\n");
         return false;
     }
 
@@ -413,17 +421,17 @@ bool NativeUfs::start(IOService *provider)
         thread_call_enter_delayed(g_hb_call, deadline);
     }
 
-    IOLog("IcelandUfs: starting SM8850P UFS 4.1 SourceStorage on OPD2513 (auto_reboot=%us)\n", g_auto_reboot_secs);
+    UFS_LOG("IcelandUfs: starting SM8850P UFS 4.1 SourceStorage on OPD2513 (auto_reboot=%us)\n", g_auto_reboot_secs);
 
     iceland_ufs_io_lock();
     int ufs_rc = opd_ufs_unixnu_init(&g_unixnu_first_lba, &g_unixnu_last_lba);
     if (ufs_rc != 0 || g_unixnu_last_lba <= g_unixnu_first_lba) {
         iceland_ufs_io_unlock();
-        IOLog("IcelandUfs: opd_ufs_unixnu_init failed rc=%d\n", ufs_rc);
+        UFS_LOG("IcelandUfs: opd_ufs_unixnu_init failed rc=%d\n", ufs_rc);
         return false;
     }
     g_unixnu_total_sectors = g_unixnu_last_lba - g_unixnu_first_lba + 1ULL;
-    IOLog("IcelandUfs: verified GPT unixnu LBA %llu..%llu (%llu sectors = %llu MiB)\n",
+    UFS_LOG("IcelandUfs: verified GPT unixnu LBA %llu..%llu (%llu sectors = %llu MiB)\n",
           g_unixnu_first_lba, g_unixnu_last_lba, g_unixnu_total_sectors, (g_unixnu_total_sectors * 4096ULL) >> 20);
 
     uint8_t *hdr = static_cast<uint8_t *>(IOMalloc(4096));
@@ -436,13 +444,13 @@ bool NativeUfs::start(IOService *provider)
 
     if (rd_rc != 0) {
         IOFree(hdr, 4096);
-        IOLog("IcelandUfs: failed to read SHNGROOT sector 0 rc=%d\n", rd_rc);
+        UFS_LOG("IcelandUfs: failed to read SHNGROOT sector 0 rc=%d\n", rd_rc);
         return false;
     }
 
     if (memcmp(hdr, "SHNGROOT", 8) != 0) {
         IOFree(hdr, 4096);
-        IOLog("IcelandUfs: SHNGROOT magic missing at unixnu LBA 0\n");
+        UFS_LOG("IcelandUfs: SHNGROOT magic missing at unixnu LBA 0\n");
         return false;
     }
 
@@ -453,20 +461,20 @@ bool NativeUfs::start(IOService *provider)
     SHA256_Final(computed, &sha);
     if (memcmp(computed, hdr + 4064, 32) != 0) {
         IOFree(hdr, 4096);
-        IOLog("IcelandUfs: SHNGROOT header SHA-256 mismatch!\n");
+        UFS_LOG("IcelandUfs: SHNGROOT header SHA-256 mismatch!\n");
         return false;
     }
 
     uint32_t version = rd_le32(hdr + 8);
     uint32_t count = rd_le32(hdr + 12);
     uint64_t image_bytes = rd_le64(hdr + 16);
-    IOLog("IcelandUfs: SHNGROOT v%u count=%u image_bytes=%llu (%llu MiB) SHA-256 OK\n",
+    UFS_LOG("IcelandUfs: SHNGROOT v%u count=%u image_bytes=%llu (%llu MiB) SHA-256 OK\n",
           version, count, image_bytes, image_bytes >> 20);
 
     if ((version != 1 && version != 2) || count == 0 || count > 8 ||
         image_bytes < 0x100000ULL || image_bytes > g_unixnu_total_sectors * 4096ULL) {
         IOFree(hdr, 4096);
-        IOLog("IcelandUfs: invalid SHNGROOT geometry\n");
+        UFS_LOG("IcelandUfs: invalid SHNGROOT geometry\n");
         return false;
     }
 
@@ -479,7 +487,7 @@ bool NativeUfs::start(IOService *provider)
     iceland_ufs_io_lock();
     opd_ufs_unixnu_set_data_min_rel_lba(g_data_store_rel_lba);
     iceland_ufs_io_unlock();
-    IOLog("IcelandUfs: Data store floor rel_lba=%llu, free=%llu MiB\n",
+    UFS_LOG("IcelandUfs: Data store floor rel_lba=%llu, free=%llu MiB\n",
           g_data_store_rel_lba, (g_data_store_sectors * 4096ULL) >> 20);
 
     /* Parse windows and match compile-time iPadOS 27.0.1 (24A446) profile pins */
@@ -512,7 +520,7 @@ bool NativeUfs::start(IOService *provider)
             continue; /* Skip data objects (flags == 3) */
         }
         if (woff + wsize > image_bytes || (woff & 4095) || (wsize & 511)) {
-            IOLog("IcelandUfs: skipping malformed window %s\n", wname);
+            UFS_LOG("IcelandUfs: skipping malformed window %s\n", wname);
             continue;
         }
         IcelandWindowSpec &sp = specs[num_windows];
@@ -527,10 +535,10 @@ bool NativeUfs::start(IOService *provider)
                 uint8_t pinned[32];
                 if (parse_hex32(kPins[p].sha256_hex, pinned) && memcmp(pinned, wsha, 32) == 0) {
                     strlcpy(sp.volume_uuid, kPins[p].uuid, sizeof(sp.volume_uuid));
-                    IOLog("IcelandUfs: window %s offset=0x%llx size=%llu MiB PIN MATCH uuid=%s\n",
+                    UFS_LOG("IcelandUfs: window %s offset=0x%llx size=%llu MiB PIN MATCH uuid=%s\n",
                           sp.name, sp.offset_bytes, sp.size_bytes >> 20, sp.volume_uuid);
                 } else {
-                    IOLog("IcelandUfs: WARNING window %s SHA-256 did not match compile pin!\n", sp.name);
+                    UFS_LOG("IcelandUfs: WARNING window %s SHA-256 did not match compile pin!\n", sp.name);
                 }
                 break;
             }
@@ -540,26 +548,26 @@ bool NativeUfs::start(IOService *provider)
     IOFree(hdr, 4096);
 
     if (num_windows == 0) {
-        IOLog("IcelandUfs: no valid block windows found in SHNGROOT\n");
+        UFS_LOG("IcelandUfs: no valid block windows found in SHNGROOT\n");
         return false;
     }
 
     /* Load Apple's prelinked IOStorageFamily before late-registering subclasses!
      * (APFS is loaded by IOKit personality / offline-apfs-load=1 after vfsinit() in bsd_init.) */
     OSReturn kr = OSKextLoadKextWithIdentifier("com.apple.iokit.IOStorageFamily");
-    IOLog("IcelandUfs: load IOStorageFamily -> 0x%x\n", kr);
+    UFS_LOG("IcelandUfs: load IOStorageFamily -> 0x%x\n", kr);
 
     const OSSymbol *sym = OSSymbol::withCStringNoCopy("IOBlockStorageDevice");
     const OSMetaClass *parent = sym ? OSMetaClass::getMetaClassWithName(sym) : nullptr;
     if (sym) sym->release();
     if (!parent) {
-        IOLog("IcelandUfs: FATAL IOBlockStorageDevice MetaClass not found!\n");
+        UFS_LOG("IcelandUfs: FATAL IOBlockStorageDevice MetaClass not found!\n");
         return false;
     }
-    IOLog("IcelandUfs: IOBlockStorageDevice MetaClass=%p classSize=%u (expected=%u)\n",
+    UFS_LOG("IcelandUfs: IOBlockStorageDevice MetaClass=%p classSize=%u (expected=%u)\n",
           parent, parent->getClassSize(), iceland_expected_ioblockstoragedevice_size);
     if (parent->getClassSize() != iceland_expected_ioblockstoragedevice_size) {
-        IOLog("IcelandUfs: FATAL IOBlockStorageDevice size mismatch (%u != %u)!\n",
+        UFS_LOG("IcelandUfs: FATAL IOBlockStorageDevice size mismatch (%u != %u)!\n",
               parent->getClassSize(), iceland_expected_ioblockstoragedevice_size);
         return false;
     }
@@ -567,14 +575,14 @@ bool NativeUfs::start(IOService *provider)
     g_storage_parent = parent;
     void *tok = OSMetaClass::preModLoad("com.apple.iokit.IOStorageFamily");
     if (!tok) {
-        IOLog("IcelandUfs: FATAL OSMetaClass::preModLoad failed!\n");
+        UFS_LOG("IcelandUfs: FATAL OSMetaClass::preModLoad failed!\n");
         return false;
     }
     __GLOBAL__sub_I_IOBlockStorageDevice_cpp();
     __GLOBAL__sub_I_IcelandUfs_cpp();
     __GLOBAL__sub_I_NativeRamBlock_cpp();
     OSReturn post_kr = OSMetaClass::postModLoad(tok);
-    IOLog("IcelandUfs: late-registered storage classes postModLoad=0x%x\n", post_kr);
+    UFS_LOG("IcelandUfs: late-registered storage classes postModLoad=0x%x\n", post_kr);
     if (post_kr != kOSReturnSuccess) {
         return false;
     }
@@ -582,29 +590,12 @@ bool NativeUfs::start(IOService *provider)
     /* Publish OS, SystemOS, App read-only block devices */
     for (unsigned i = 0; i < num_windows; ++i) {
         IOService *win = iceland_create_ufs_window(&specs[i], this);
-        IOLog("IcelandUfs: published window %s -> %p\n", specs[i].name, win);
+        UFS_LOG("IcelandUfs: published window %s -> %p\n", specs[i].name, win);
     }
 
-    /* Publish NativeRamBlock (macOS Data seed + persistent UFS overlay) */
+    /* Publish NativeRamBlock (iPadOS Data seed + persistent UFS overlay) */
     IOService *ram = iceland_create_ram_block(this);
-    IOLog("IcelandUfs: published NativeRamBlock -> %p\n", ram);
-
-    /* Plan A: Expose remaining unused unixnu tail (> 128 GiB PersistOverlay + 64 MiB guard) as a
-     * native 4K read-write persistent UFS disk ("Extra", ~155.6 GiB) without touching existing Data. */
-    constexpr uint64_t kDataOverlayReserve = 33555457ULL + 16384ULL; // 128 GiB PersistOverlay + 64 MiB guard
-    const uint64_t extra_rel_lba = (g_data_store_rel_lba + kDataOverlayReserve + 255ULL) & ~255ULL;
-    if (g_unixnu_total_sectors > extra_rel_lba + 262144ULL) {
-        const uint64_t extra_sectors = (g_unixnu_total_sectors - extra_rel_lba) & ~255ULL;
-        IcelandWindowSpec extra = {};
-        strlcpy(extra.name, "Extra", sizeof(extra.name));
-        extra.offset_bytes = extra_rel_lba * 4096ULL;
-        extra.size_bytes = extra_sectors * 4096ULL;
-        extra.writable = 1u;
-        extra.block_size = 4096u;
-        IOService *extraWin = iceland_create_ufs_window(&extra, this);
-        IOLog("IcelandUfs: published persistent RW Extra disk rel_lba=%llu (%llu MiB) -> %p\n",
-              extra_rel_lba, extra.size_bytes >> 20, extraWin);
-    }
+    UFS_LOG("IcelandUfs: published NativeRamBlock -> %p\n", ram);
 
     iceland_ufs_io_lock();
     opd2513_ufs_heartbeat_flush("xnu-storage-ready");

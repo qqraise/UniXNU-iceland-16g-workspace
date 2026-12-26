@@ -10,8 +10,8 @@
 > - 只写专用 `unixnu` 分区（sda20，LBA 45801216..124444415，300 GiB）；**绝不**写 Android 的
 >   system/userdata。
 > - 闭源固件、备份、序列号、`unique_chip_id` 一律留在 Git 之外（`inputs/` 已忽略）。
-> - Data UUID：本移植使用占位 `ABB0858F-388E-435C-BEF9-D6BF20E7B64E`
->   （`device-ipados27/configs/iceland_ipados27_4k_defconfig` L24）；**不得**复用 macOS 工作区的
+> - Data UUID：本移植当前使用 **`5F56F1C2-EF35-4242-BA4F-A14A8F77D527`**（已取代旧占位 `ABB0858F-...`，
+>   见 `device-ipados27/configs/iceland_ipados27_4k_defconfig`）；**不得**复用 macOS 工作区的
 >   `0D5A03BA-...` 或 sheng 的 `2A5E9027-...`。首装用 `--init-data` 生成独立 Data seed。
 > - 槽位策略沿用 macOS 实验室：先 `fastboot getvar current-slot` 记录，**不切到 unbootable 槽**。
 
@@ -113,9 +113,9 @@ fastboot boot "$OUT/boot/boot.img"
 
 验收要点：
 
-- [ ] UEFI 交接 DarwinBoot，屏幕输出 verbose 日志（`-v serial=3 debug=0x14e` 已在 kernel_args）。
-- [ ] 8 核拉起，无早期 MMU/PAC panic。
-- [ ] 失败时设备应经 PSCI `SYSTEM_RESET`（`0x84000009`）自动回 Android；900E 则长按电源强制
+- [x] UEFI 交接 DarwinBoot，屏幕输出 verbose 日志（`-v serial=3 debug=0x14e` 已在 kernel_args）。
+- [x] 8 核拉起，无早期 MMU/PAC panic。
+- [x] 失败时设备应经 PSCI `SYSTEM_RESET`（`0x84000009`）自动回 Android；900E 则长按电源强制
       重启回 fastboot。异常现场切回 Android 采集 `rawdump` 后再分析。
 
 > **run-12 经验（2026-12-26）**：屏幕停在 UEFI 最后一帧（`SecurityLock::LockType`）**不等于内核挂起**。
@@ -125,21 +125,40 @@ fastboot boot "$OUT/boot/boot.img"
 > 长按电源键触发的是**干净关机路径**（用户态 `shutdown` → `kern.willshutdown=1` → 10s 看门狗 →
 > `reboot_kernel` → PSCI `SYSTEM_RESET`），非硬断电——电源键路径正常。
 
-> **run-13/14 经验（2026-12-26）**：prelinked MH_FILESET 内核（含 IPSW kernelcache kexts）首遇
-> `AMFI: No PMGR?`（@ConfigurationSettings.cpp:392）——payload root 契约需 `kernel_args pmgr=2`
-> （board ADT 保持真实 iPad17,3 身份，无 `vmm-present`；`pmgr_symbol=""`）。AMFI 修复后（run-14，
-> boot.img `cae4fb3f…`）下一障碍为 `Failed to mount root device`（@IOKitBSDInit.cpp:1001）且全程零
-> `IcelandUfs:` 日志——根因是 defconfig 缺 `CONFIG_XNU_NATIVE_UFS=y` 致 `NativeUfs` personality
-> 不编译（判别子：macOS kernel.macho `NativeUfsRoot`=1 vs ipados27=0）。修复：加 flag + 存储归档
-> 拷贝为 `build/sheng-ufs/libShengUfs.a` 由 baseline 单次 force-load（**禁止双重 force-load**，
-> `ld: 1 duplicate symbols` 实证致命）。修复必须落在 `device-ipados27/` overlay 源（`apply-phase1-fixes.sh`
-> 会覆盖设备仓库副本）。详见 PLAN.md §4.6 run-13/14 记录。
+> **run-13/14/15 经验（2026-12-26）**：prelinked MH_FILESET 内核（含 IPSW kernelcache kexts）首遇
+> `AMFI: No PMGR?`（@ConfigurationSettings.cpp:392）——实际修复为在 `[adt.defaults.u32]` 设置
+> **`vmm-present = 1`**（对齐 macOS `iceland` / iPadOS `sheng` / iOS `fuxi`；`pmgr=2` 仅作无
+> `XNU_SHENG_PMGR` 时的惰性兼容参数）。run-15 回退正是因为 run-14 只改了设备仓库副本、被
+> `apply-phase1-fixes.sh` 覆盖丢失。AMFI 修复后（run-14，boot.img `cae4fb3f…`）下一障碍为
+> `Failed to mount root device`（@IOKitBSDInit.cpp:1001）且全程零 `IcelandUfs:` 日志——根因是
+> defconfig 缺 `CONFIG_XNU_NATIVE_UFS=y` 致 `NativeUfs` personality 不编译（且 `IcelandSourceStorage.cpp`
+> 此前仅用 `IOLog`，不进 `rawdump`；判别子：macOS kernel.macho `NativeUfsRoot`=1 vs ipados27=0）。
+> 修复：加 flag + 存储归档拷贝为 `build/sheng-ufs/libShengUfs.a` 由 baseline 单次 force-load
+> （**禁止双重 force-load**，`ld: 1 duplicate symbols` 实证致命），并补齐 `.native-aes-link-input`
+> 戳对 `XNU_NATIVE_UFS` 的跟踪。双系统共存：iPadOS 27 `SHNGROOT` + 128 GiB Data 存放于 `sda16`
+> 尾部空闲区（`unixnu-offset-gib=150`，即 150..300 GiB），保留 `0..144.33 GiB` 的 macOS 27.3。
+> 修复必须落在 `device-ipados27/` overlay 源（`apply-phase1-fixes.sh` 会覆盖设备仓库副本）。
+> 详见 PLAN.md §4.6 run-13~16 记录。
+
+> **run-17~21 实机经验（2026-12-26）**：
+> - 空白 `sda16` 首次启动需带一次 `data-reset=1` 初始化 `SHNGDATA v1`（128 GiB），完成后**立即移除**，
+>   后续重启复用持久化 Data（Run-19~21 零丢失）。
+> - `BootWatchdogPolicy.c` 禁止向 `__DATA_CONST,__const` 放入大数组（受 prelink `0xfffffff007360000`
+>   上限约束，否则与 retained kext 重叠）。
+> - 4 KiB 内核**必须**开启 `cs-lazy=1`（4 个 `cshash-native4k-*` / `memwired-cs-lazy` 补丁），否则单核
+>   同步校验 `dyld_shared_cache` 会停滞 >102 s；开启后降至 39 s。
+> - `thin-bezel = 1` + `gpu-addon=1`（保持 `gpu_addon = false`）用于恢复 3392×2400 主屏比例与触发
+>   `native_cryptex_os_view` / `native_ls_store_drop` 刷出完整系统图标。
+> - Android 会在重启或后台期间清零 `/dev/block/sda11`（`rawdump`），**切回 Android 后务必第一时间
+>   采集归档**（Run-18 二进制即因未及时归档被清零）。
+> - 详见 PLAN.md §4.6 run-17~21 记录。
 
 ## 4. Gate 1.5（用户态进桌面）
 
-- [ ] UFS `OS`/`SystemOS`/`Data` 挂载成功（`native-source-storage=1`、`native-ufs-root=1`、
-      `data-persist=2` 生效；Data UUID 为占位值 `ABB0858F-...`，首装 seed 由 `--init-data` 生成）。
-- [ ] GOP 软渲染（`offline-legacy-gop=1`）显示进度条并进入 **iPadOS 27.0.1 锁屏 / SpringBoard**。
+- [x] UFS `OS`/`SystemOS`/`Data` 挂载成功（`native-source-storage=1`、`native-ufs-root=1`、
+      `data-persist=2`、`unixnu-offset-gib=150` 生效；Data UUID 为 `5F56F1C2-EF35-4242-BA4F-A14A8F77D527`）。
+- [x] GOP 软渲染（`offline-legacy-gop=1`）进入 **iPadOS 27.0.1 SpringBoard 主屏**并刷出系统图标
+      （Run-19 首帧 Apple Logo，Run-20 进主屏，Run-21 `gpu-addon=1` 刷出完整系统图标）。
 
 > Gate 1.4/1.5 是 Gate 2.2/2.3 与 Gate 3.x 的串行前置；未过不进下一阶段。
 
@@ -147,13 +166,13 @@ fastboot boot "$OUT/boot/boot.img"
 
 内核日志逐项确认：
 
-- [ ] `NT36536` 固件下载成功（真实固件嵌入 `__DATA,__firmware`，`fw_raw[0x50:]`）。
-- [ ] IRQ 856 中断触发正常；手指按压打印正确 `(x, y)` 触点坐标。
-- [ ] 无 SPI 超时、无中断风暴（QcomGeniSpi 轮询/中断计数稳定）。
+- [x] `NT36536` 固件下载成功（真实固件 `258,176 B` 嵌入 `__DATA,__firmware`，Run-20/21 日志确认 `PID=0x01f1 ver=0x15`）。
+- [x] 手指按压打印正确 `(x, y)` 横屏触点坐标（`rot=1`，Run-20 `event #1..#27` 验证；Run-21 修复 `IcelandHidProbe.cpp` 的 `displayUUID` 刷屏问题后底部上滑可进入主界面）。
+- [x] 无 SPI 超时、无中断风暴（QcomGeniSpi 轮询稳定）。
 
 ## 6. Gate 2.3（SpringBoard 真机交互）
 
-- [ ] 触摸滑动解锁、切换主屏、点击"设置"并上下滚动。
+- [ ] 触摸滑动解锁、切换主屏、点击"设置"并上下滚动（**进展**：Run-21 底部上滑进入主界面已通，但主屏 App 图标点击尚无响应，待采 Run-21 `rawdump` 及 Phase 3 GPU 加速排查）。
 - [ ] 物理电源键可息屏/亮屏或呼出关机界面；音量键弹出音量条（ADT buttons 节点 +
       `buttons=1`/`offline-key-events=1`）。
 

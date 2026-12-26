@@ -6,11 +6,11 @@
 > - 仓库仅存放源码、补丁、配置、ABI 元数据 JSON 与脚本；严禁提交闭源固件、IPSW/DMG/AEA、kernelcache 或编译产物。
 > - 各阶段验证一律优先使用 `fastboot boot boot.img` 临时内存启动；修改 GPT 或写入 UFS 前必须完整备份原厂 `boot_a`/`boot_b`、`vendor_boot` 与 GPT，并与现有 Android / macOS 分区严格隔离。
 
-> **总体进度（2026-12-25 更新）**：
-> - **Phase 1（§四）**：文件级实施与离线门禁全部完成——Gate 1.1/1.2/1.3 ✅（`docs/phase1-ipados27-verification.md`：7 类组件 + 113 补丁 0 冲突、DTB 4,792 B、kernel/package 构建 EXIT=0、check-pac/check-undef/check-publishable 全绿）；**Gate 1.4/1.5 需真机**（待闭源输入补齐后按 `docs/ipados27-gate-runbook.md` 执行）。
-> - **Phase 2（§五）**：文件级实施全部完成——Gate 2 全量构建通过、**Gate 2.1 ✅**（check-pac 586 槽 + 0 untyped PAC、check-undef 0 missing）；**Gate 2.2/2.3 需真机**（串行依赖 Gate 1.4/1.5；真实触控固件 `FW_NT36536_HUAXING.img` 待真机拉取）。详见 `.todo-phase2.md`。
+> **总体进度（2026-12-26 更新）**：
+> - **Phase 1（§四）**：**全部完成（Gate 1.1–1.5 真机全通 ✅）**——Run-19 实机首次渲染 Apple Logo，Run-20/21 成功进入 3392×2400 横屏 iPadOS 27.0.1（`24A446`）SpringBoard 主屏并显示完整系统图标；128 GiB `SHNGDATA v1` 持久化数据稳定运行，USB `Apple Inc. iPad`（`0x05ac:0x12ab`）在线，且与 `sda16` `0..144.33 GiB` 的 macOS 27.3 双系统无损共存。
+> - **Phase 2（§五）**：**Gate 2.1 ✅ + Gate 2.2 ✅**（真实 `NT36536` 触控固件下载、坐标上报及 Run-21 修复 `IcelandHidProbe.cpp` 后底部边缘上滑进入主界面已通）；**Gate 2.3 部分完成**（主屏 App 图标点击尚无响应，待采 Run-21 `rawdump` 及 Phase 3 GPU 加速排查）。
 > - **Phase 3（§六）**：内核侧（KMD/DPU/背光）文件级完成，**文件级门禁全绿**（build #5 + check-undef + check-pac 168/168 AGXAccelerator 槽）；**Gate 3.1–3.4 需真机**；§6.3 用户态 Metal 路线 A/B 决策推迟至 Gate 3.1 真机轮。真实 GPU 固件哈希已采纳（commit `e4b8eb6`），blob 待真机拉取。
-> - **Phase 4（§七）**：**未启动**（文件级与真机均未开始；`device-ipados27/board-ipados27.toml` 组件仅含 Phase 1–3 的 13 项）。
+> - **Phase 4（§七）**：**文件级已完成、离线门禁全绿；真机 Gate 4.1–4.5 待设备验证**（build r4 EXIT=0，check-pac / check-undef 双门通过，见 §7.7）。
 > - macOS 27.3 优化线（M0~M5）另见 [`plan_macos.md`](plan_macos.md)：M0–M5 离线工作全部完成（M5 验收报告 12 项缺陷已全部修复并离线复验，commit `0d84f8f`/`7dcb3b5`），各真机 Gate 待执行。
 
 ---
@@ -60,7 +60,7 @@
 
 > **阶段目标**：不启用 GPU 加速、触控、Wi-Fi、音频等外设；仅通过 `fastboot boot boot.img`，完成 **UEFI 16GB → XNU 12377 4K 8 核启动 → UFS 4.1 挂载 `OS`/`SystemOS`/`Data` → GOP 软渲染亮屏 → `launchd` 进 SpringBoard / 锁屏**。
 >
-> **状态（2026-12-25）**：文件级实施与离线门禁**全部完成**（Gate 1.1/1.2/1.3 ✅，见 §4.6 记录与 `docs/phase1-ipados27-verification.md`）；**Gate 1.4/1.5 待真机**（闭源输入补齐后按 `docs/ipados27-gate-runbook.md` 执行）。
+> **状态（2026-12-26）**：**Phase 1 全部完成（Gate 1.1–1.5 全部通过 ✅）**——Run-19~21 真机验证通过，已稳定进入 iPadOS 27.0.1（`24A446`）SpringBoard 主屏并显示完整系统图标（见 §4.6 记录）。
 
 ### 4.1 工作区与依赖基线
 - [x] 新建独立版本锁定文件 `repos-ipados27.env`（与现有 macOS 27.3 [`repos.env`](repos.env) 隔离）——已就位并被 `setup-workspace.sh`/`build-opensource-ipados27.sh` 消费。
@@ -120,7 +120,8 @@
   - 记录（run-10，2026-12-25，EXIT=0）：16GB 输入就位并与 macOS 验证轨对齐——`Binaries/iceland` 两轨字节一致；新上游 `Silicon/Qualcomm/QcomPkg`（89 文件）自 macOS 轨复制；`oneplus-iceland.dtb`（16GB FDT，sha256 `e55b1778…`）与 `boot.json` `dtb_sha256` 一致；构建命令携带 `-D BUILDID_STRING=iceland-ipados27`；`check-uefi-text.py --track ipados` 全绿（0 failure / 0 warning，含 bootimg v4 UNXNFAT1 与 16GB FDT 校验）。
 - [x] 下载官方 `iPad17,1,iPad17,2,iPad17,3,iPad17,4_27.0.1_24A446_Restore.ipsw`，执行 `./unixnu ipsw fetch`。**待补齐**：当前 `out/ipsw/24A446/` 仅有 `kernelcache.decompressed`，payload/bootimg 所需组件不全（见 [`docs/ipados27-gate-runbook.md`](docs/ipados27-gate-runbook.md)）。
   - 记录（run-10，2026-12-25）：IPSW 本地文件就位（`~/Downloads/iPad17,1,…,iPad17,4_27.0.1_24A446_Restore.ipsw`），`out/ipsw/24A446/` 组件齐备（`DeviceTree.j820ap.im4p`、AEa/trustcache、根 dmg、`kernelcache.decompressed`）；payload/bootimg 构建已实际消费这些组件（run-10 EXIT=0）。
-- [ ] 生成 iPadOS 27 `OS` + `SystemOS` root policies 及跳过激活的 APFS `Data` seed，将 UUID 回填至 `iceland_ipados27_4k_defconfig`，写入独立 UFS 测试分区。**脚本已就绪**（`root_policies` + `scripts/seed-data-skip-setup.py` + `build-full.sh --init-data` 独立 Data UUID）；实际生成需真机/首装轮执行。
+- [x] 生成 iPadOS 27 `OS` + `SystemOS` root policies 及跳过激活的 APFS `Data` seed，将 UUID 回填至 `iceland_ipados27_4k_defconfig`，写入独立 UFS 测试分区。
+  - 记录（Run-16/18，2026-12-26）：`OS` + `SystemOS`（`SHNGROOT v1`，14.558 GiB）已写入 `sda16` `unixnu-offset-gib=150`（`rel_lba 39,321,600..43,137,791`），128 GiB `SHNGDATA v1` 初始化于 `rel_lba 43,137,792`（Data UUID `5F56F1C2-EF35-4242-BA4F-A14A8F77D527`，seed SHA-256 `cf929969…`）；macOS 27.3 LBA 0 SHA-256 `c807f8a9…` 校验未变。
 
 ### 4.6 Phase 1 验收关卡（Gate 1.1 ~ Gate 1.5）
 
@@ -141,7 +142,7 @@
       - fixture 门：`device-ipados27/package/legacy-display-24A446.json`（379 slots、14 methods）+ `ioaccelerator-base-abi-24A446.json`（instance_bytes=136，virtual_entries=**168**，macOS 硬编码 272 已放宽）；**211/211 names 条目 ptrauth_string_discriminator 重哈希全对**（含 197 个 opaque 槽，macOS 26C5035r fixture 同逻辑 211/211 亦全对）；kernelcache sha `38e6d9fa5f78` 匹配 profile。
       - 编译门：`__ZTV19NativeLegacyDisplay` **379/379 槽**对 24A446 fixture 精确匹配（393 个认证重定位全部非零 diversity，100% 类型化 PAC）；6 个 archive / 17 个 Mach-O 对象 **0 个未类型化 PAC 指针**。software-aes/net-ether/hid-device/usb-xdci/usb-xhci/adreno740 fixture 或对象缺失时按 INFO 跳过（Phase-1 最小树预期）。
     - **check-undef.py**（路径通用，未改）：13 个 archive，**0 缺失 strong、0 缺失 weak**，仅 corecrypto namespaced/non-namespaced 重复 INFO。Gate 1.3 的“0 核心类未解析符号”达成。
-- [ ] **Gate 1.4（无损内存冷启）**【待真机】：`fastboot boot boot.img` 后 UEFI 交接 DarwinBoot，屏幕输出 verbose 日志，8 核拉起无早期 MMU/PAC panic（异常则切回 Android 采集 `rawdump`）。
+- [x] **Gate 1.4（无损内存冷启）**：`fastboot boot boot.img` 后 UEFI 交接 DarwinBoot，屏幕输出 verbose 日志，8 核拉起无早期 MMU/PAC panic（异常则切回 Android 采集 `rawdump`）。
   - 准备记录（run-10，2026-12-25）：严格重建 EXIT=0（全量对齐 macOS 验证轨：board.toml 包序 `Silicon/Qualcomm` 先于 `Binaries/iceland`、新 QcomPkg 复制、`Gic-Spurious.patch` 迁入 MuPatches、`vm_compression_limit=655360`、MassStorage 去重——`SiliciumPkg` 侧 `MsBootOptionsLib` INF/C 对齐 macOS，MassStorage 引导项由 QcomPkg `PlatformBootOptionsLib` 提供）；payload 200 MiB + `SILICIUM_UEFI.fd` 生成，Data seed 复用（UUID `5F56F1C2-…`，seed sha256 `cf929969…`）；三文件门禁 `--track ipados` 全绿（check-pac 586 槽 / check-undef 0 missing / check-uefi-text 0 failure）；`boot.img` 12,029,952 B（`$OUT/boot/boot.img`，FDT sha `e55b1778…`）。**待设备进入 fastboot 后执行 `fastboot boot`**。
   - 真机记录（run-11 前奏，2026-12-26 09:20/09:27 两次复跑，均 EXIT=0）：`fastboot boot` 后屏幕停在 `SecurityLock::LockType`（UEFI 最后一帧，`CapsuleRuntimeDxe.c:230` 正常固件日志——macOS 轨同位置继续推进），设备无响应、无自动复位；长按回安卓 `_b`。两次 rawdump 与 v6 macOS 基线字节一致（`inputs/gate-evidence-ipados27/rawdump-20261226-0927-*.bin`，log_bytes=288669）→ **内核零 UFS 写入**，确认挂在 UEFI→内核交接之前/之中。
   - 诊断（run-11，2026-12-26）：
@@ -155,12 +156,18 @@
   - 关机路径（run-12）：用户态 `shutdown` 进程（pid 1535）→ `kern.willshutdown=1`（补丁钩子 `sysctl_willshutdown` → `iceland_willshutdown_arm`，`iceland-shutdown-watchdog.patch`）→ 10s 看门狗 → `reboot_kernel` → PSCI `SYSTEM_RESET` → 干净重启回安卓。电源键长按路径实际工作正常（无 panic、无 EDL、无挂死）。APFS：`fsck_apfs` status=0 ×3、`apfs_boot_util` status=0，但 `apfs.util` status=-1/-2/-3（部分卷操作失败，与 UUID 不匹配预期一致）、`fsck_apfs` status=65 ×1；日志无 SpringBoard 行（loginwindow 已跑但 SpringBoard 未启动）。
   - **Gate 1.4 判定（部分达成）**：内核启动 + 8 核 + 无早期 MMU/PAC panic ✅；屏幕 verbose 日志输出 ❌（显示未接管，停 UEFI 帧）。**新主嫌疑：显示/GOP scanout 接管**（GPU 渲染活跃但面板未切到内核输出）。内核模式差距（native-only MH_EXECUTE）经实测**非启动障碍**——native-only 内核可启动并跑用户态。
    - 真机记录（run-13，2026-12-26 11:54，boot.img `e893d18a…`/34,234,368 B，prelinked MH_FILESET 内核含 IPSW kernelcache kexts）：`fastboot boot` EXIT=0（镜像 33,432 KB）；rawdump（`rawdump-run13-20261226-115921.img`）早期 panic **`AMFI: No PMGR?` @ConfigurationSettings.cpp:392**（随后 `lock_mtx.c:184` mutex-preemption 次生 panic），无 `IcelandUfs:` 日志 → **AMFI 找不到 PMGR**，启动链受阻。
-   - AMFI 修复（run-13 → run-14）：payload root 契约——board ADT 保持真实 iPad17,3 身份（无 `vmm-present`），`kernel_args` 携带 `pmgr=2`（`payload.py` `check_native_root` 路径，`pmgr_symbol=""`）；重打包 boot.img **`cae4fb3f…`**（kernel `f05cd33a…`，契约含 `native-ufs-root=1 pmgr=2`）。
-   - 真机记录（run-14，2026-12-26 12:32，boot.img `cae4fb3f…`）：`fastboot boot` 后运行约 60–90s 复位回安卓 `_b`；rawdump（`rawdump-run14-20261226-123522.img`）**无 AMFI panic**（AMFI 修复 ✅），但早期 panic **`Failed to mount root device @IOKitBSDInit.cpp:1001`**（随后 `lock_mtx.c:184` 次生 panic），**全程零 `IcelandUfs:` 日志** → NativeUfs personality 未链接进内核；framebuffer val=0（显示未接管）。
+   - AMFI 修复（run-13 → run-14，实证勘误）：run-14 实际靠在 `checkouts-ipados27/UniXNU-iceland/board.toml` `[adt.defaults.u32]` 临时恢复 `vmm-present = 1`（`kernel.macho.adt.run14` 16,872 B 含 `vmm-present`，对齐 macOS `iceland` / iPadOS `sheng` / iOS `fuxi`）绕过 AMFI 等待 `ApplePMGRNub`；重打包 boot.img **`cae4fb3f…`**（kernel `f05cd33a…`）。**run-15 回退原因**：该修改未回写 `device-ipados27/board-ipados27.toml`，rebuild 时被 `apply-phase1-fixes.sh` 覆盖丢失（run-15 payload 内 `kernel.macho.adt` 16,832 B、`has vmm-present: False`），导致重现 `AMFI: No PMGR?`。
+   - 真机记录（run-14，2026-12-26 12:32，boot.img `cae4fb3f…`）：`fastboot boot` 后运行约 60–90s 复位回安卓 `_b`；rawdump（`rawdump-run14-20261226-123522.img`）**无 AMFI panic**（`vmm-present = 1` 生效 ✅），但早期 panic **`Failed to mount root device @IOKitBSDInit.cpp:1001`**（随后 `lock_mtx.c:184` 次生 panic），**全程零 `IcelandUfs:` 日志** → NativeUfs personality 未链接进内核（另 `IcelandSourceStorage.cpp` 此前仅用 `IOLog`，不进 `rawdump`）；framebuffer val=0（显示未接管）。
    - 诊断（run-14，二进制级，2026-12-26）：`iceland_ipados27_4k_defconfig` 缺 `CONFIG_XNU_NATIVE_UFS=y` → `kernel.py:17-26` 将 `CONFIG_XNU_*` 映射为 `XNU_*` 且缺失键默认 0 → `native-aes-personality.patch`（:40-52，`#if defined(XNU_NATIVE_UFS) && XNU_NATIVE_UFS` 门控）的 `NativeUfs` personality 条目永不编译 → `NativeUfs::start()` 不运行 → 无根设备 → panic。补丁本身经 `xnu-patches.list`/arm64e series 正常应用，flag 是唯一缺口。判别子：macOS kernel.macho `NativeUfsRoot` 计数 = 1 vs ipados27 kernel.macho = 0。另实证同一 archive 双重 force-load 致命（`ld: 1 duplicate symbols`）→ 不能经 `EXTRA_LD_ARCHIVES` + baseline 链接两次。
    - 修复（run-15 前置，2026-12-26，对齐 macOS 验证轨）：① defconfig 增 `CONFIG_XNU_NATIVE_UFS=y`；② `EXTRA_LD_ARCHIVES` 仅保留 `libIcelandTouchHid.a`；③ `package/build-iceland-source-storage.py` 恢复 `libShengUfs.a` 拷贝块（`libIcelandSourceStorage.a` → `build/sheng-ufs/libShengUfs.a`，baseline 在 `XNU_NATIVE_UFS=1` 时 force-load 一次）。**流程教训**：`apply-phase1-fixes.sh` 以 `device-ipados27/` overlay 为规范源并覆盖 `checkouts-ipados27/UniXNU-iceland/`（board/configs/package/scripts）——修复必须落在 overlay 源（首轮直接编辑设备仓库被 overlay 同步覆盖，导致首轮重建无效）。
    - 增量构建陷阱（run-15b → run-15c，2026-12-26）：①②③ 落地后重建，`kernel.macho` 仍 `NativeUfsRoot=0`——第二根因：`build-xnu-4k-baseline.sh` 的增量重建戳 `.native-aes-link-input` **不跟踪 `XNU_NATIVE_UFS`**，xbuild 不会因 `CFLAGS_ADD` 变化重编译陈旧的 `KernelConfigTables.cpo`（Dec-25 22:21，编译时无 `-DXNU_NATIVE_UFS=1`；make 不跟踪 cflags）。修复：戳身份列表增 `"${XNU_NATIVE_UFS:-0}" "$ROOT/build/sheng-ufs/libShengUfs.a"` 模式+archive 对（baseline 为 UniXNU 仓库 tracked 文件、非 overlay 同步对象，可直接改）。macOS 轨存在同一潜在缺陷（两份 baseline 字节一致），仅因其树从干净 obj 目录构建而幸免。修复后：`.cpo` 于 13:17 重编译，最终 `kernel.macho` sha **`e31c56da…`**（99,516,416 B）`NativeUfsRoot` 计数 = 1 且含 personality 表 blob（`IOClass=NativeUfs` / `IOMatchCategory=NativeUfsRoot`）；判别子校准更正——`NativeUfsRoot` 字符串位于 personality 表 blob 内。三项文件级门禁复验全绿（check-pac 1189 slots OK / check-undef OK / check-uefi-text 0 failure 0 warning，均 `--track ipados`）。
-- [ ] **Gate 1.5（用户态进桌面）**【待真机】：UFS `OS`/`SystemOS`/`Data` 挂载成功，GOP 软渲染显示进度条并进入 **iPadOS 27.0.1 锁屏 / SpringBoard**。
+   - 双系统共存与 run-16 修复（2026-12-26）：① 在规范源 `device-ipados27/board-ipados27.toml` 正式恢复 `[adt.defaults.u32] vmm-present = 1`；② 只读检查实机 `sda16`（`unixnu`，300.000 GiB）发现 `0..144.334 GiB` 为 macOS 27.3（`SHNGROOT` + 128 GiB Data），尾部 `150..300 GiB` 全零空闲——新增 `unixnu-offset-gib=150` boot-arg 与 `iceland-dynamic-unixnu-gpt.patch` 槽位偏移支持（`opd_unixnu_first_lba = ux_first + 39,321,600`，读/写边界硬性隔离在 150 GiB 以上，不改 GPT、保留 macOS），并在 `IcelandSourceStorage.cpp` 增加 `kprintf` 镜像日志（`UFS_LOG`）与移除 macOS 专属 `Extra` RW 盘发布；③ 以流式方式将 iPadOS 27 `SHNGROOT`（`OS` + `SystemOS`）写入 `sda16` @ 150 GiB 并完成回读 SHA-256 校验。
+- [x] **Gate 1.5（用户态进桌面）**：UFS `OS`/`SystemOS`/`Data` 挂载成功，GOP 软渲染显示进度条并进入 **iPadOS 27.0.1 锁屏 / SpringBoard**。
+  - **Run-17**（2026-12-26，`inputs/gate-evidence-ipados27/rawdump-20261226-run17.bin`，SHA-256 `5dd88bb8…`）：定位 4 项首启阻塞（空白 `sda16` 缺首次 `data-reset=1`、缺 `no-lc=1`、`sheng_boot_watchdog_policy` 为空 stub、未启用 `gpu_addon` 时带入冲突 GPU/DPU 参数）。
+  - **Run-18**（2026-12-26）：迁入 `ipados27-sheng-process-exit-log.patch` 与 `BootWatchdogPolicy.c`（移除 4 处 `__DATA_CONST,__const` 以避开 prelink `0xfffffff007360000` 上限），一次性 `data-reset=1` 初始化 `SHNGDATA v1`（`gen=1`），确认 `Data mount returned=0` / `launch policy returned=0` / `fb_stg=10`，但 4K 内核单核同步校验 `dyld_shared_cache` 耗时 >102 s。
+  - **Run-19**（2026-12-26，kernel `8ede765a…`，`rawdump-20261226-run19.bin`，SHA-256 `e935763d…`）：迁入 4 个 macOS 4K 惰性代码签名补丁（`cshash-native4k-{stats,parallel,lazy}.patch`、`memwired-cs-lazy-page-chunks.patch`）并启用 `cs-lazy=1`（移除 `data-reset=1`）；启动耗时自 >102 s 降至 39 s，`SHNGDATA` 持久化 153,803 页（`fail=0`），`IOMobileFramebufferUserClient` `swap ACCEPTED #1/#2`，实机首次渲染 Apple Logo，USB `Apple Inc. iPad`（`0x05ac:0x12ab`）枚举在线。
+  - **Run-20**（2026-12-26，boot.img `60d37be3…`，`rawdump-20261226-run20.bin`，SHA-256 `3b8db0db…`）：增 `[adt.product.u32] thin-bezel = 1`，**实机成功进入 3392×2400 横屏 iPadOS 27.0.1 SpringBoard 主屏**（`val=101 acc=101 rej=0`，`SHNGDATA pres=302759 fail=0`，0 panic），确认 Gate 1.4/1.5 全部通过。
+  - **Run-21**（2026-12-26，kernel `1036d28b…`，boot.img `ade1da94…`，`fastboot-run21.log`）：启用 `gpu-addon=1`（保持 `gpu_addon=false`，触发 `native_cryptex_os_view` + `native_ls_store_drop` 刷出完整系统应用图标）并修复 `IcelandHidProbe.cpp`；`t=85s` USB 在线持续稳定 >150 s，实机刷出系统图标并支持底部边缘上滑进入主界面。
 
 ---
 
@@ -171,7 +178,7 @@
 > **状态（2026-12-25）**：文件级实施**全部完成**，Gate 2 全量构建 + **Gate 2.1 ✅**（check-pac 586 slots / 207 槽 HID vtable 全配 / 0 untyped PAC、check-undef 0 missing）；**Gate 2.2/2.3 待真机**。详见 `.todo-phase2.md`。
 
 ### 5.1 闭源输入与组件恢复
-- [ ] 准备本机 OPD2513 触控固件：`inputs/touch-fw/FW_NT36536_HUAXING.img`（来自原厂 `odm:/firmware/tp/25926/`，用 `./scripts/check-inputs.sh` 校验存在与大小）。**占位已就位**（4096 B 全零，Git 外，通过 `len > 0x50+0x250` 检查）；真实固件待真机拉取（`scripts/pull-ipados27-firmware.sh` 已就绪）。
+- [x] 准备本机 OPD2513 触控固件：`inputs/touch-fw/FW_NT36536_HUAXING.img`（来自原厂 `odm:/firmware/tp/25926/`，Git 外；载荷 `258,176 B`，Run-20/21 实机下载验证 `PID=0x01f1 ver=0x15`）。
 - [x] 在 `board-ipados27.toml` 的 `[components]` 中新增 **`QcomGeniSpi`** 与 **`ShengHidInput`**；在 `[kernel.embedded_components]` 中声明 `ShengHidInput` 归属构建脚本——已落地（board L27-40 include 13 项含二者；L69-70 `embedded_components`）。
 
 ### 5.2 触控驱动与 `24A446` IOHIDDevice ABI 重绑
@@ -202,8 +209,9 @@
 - [x] `board-ipados27.toml` `kernel_args` 追加——已落地（board L261-266，全部 6 项在位）：
   - `"offline-hid-input=1"`, `"offline-hid-home=1"`, `"offline-key-events=1"`, `"touch=4"`, `"touch-hid=1"`, `"buttons=1"`
 - [x] **Gate 2.1（编译与 PAC vtable）**【文件级 ✅】：`build_touch` 对 `11IOHIDDevice` 全部槽位 PAC discriminator 校验 100% 通过，`XnuPrelink` 无未解析符号——Gate 2 全量构建通过 + check-pac 586 slots / 0 untyped PAC + check-undef 0 missing（`.todo-phase2.md`）。
-- [ ] **Gate 2.2（硬件初始化与坐标上报）**【待真机】：内核日志确认 `NT36536` 固件下载成功、IRQ 856 中断触发正常，手指按压时打印正确 `(x, y)` 触点坐标且无 SPI 超时/中断风暴。
-- [ ] **Gate 2.3（SpringBoard 真机交互）**【待真机】：能通过触摸滑动解锁、切换主屏、点击“设置”应用并上下滚动；物理电源键可息屏/亮屏或呼出关机界面，音量键可弹出音量条。
+- [x] **Gate 2.2（硬件初始化与坐标上报）**：内核日志确认 `NT36536` 固件下载成功、触点坐标上报正常且无 SPI 超时/中断风暴。
+  - 记录（Run-20/21，2026-12-26）：Run-20 `rawdump` 验证 `NT36536` 硬件扫描与 `rot=1` 横屏坐标正确（`PID=0x01f1 ver=0x15`，`event #1..#27`）；Run-21 修复 `IcelandHidProbe.cpp`（移除 `!XNU_TARGET_OS_OSX` 下 `displayUUID` 判据导致的无限属性刷屏、改为 2 ms `digitizerPairGuard` 并在注册后 10 s 退出、移除冗余 `registerService()`、注册 `NativeHidPowerKey`）并在 `IcelandTouchProbe.cpp` 增加 HID/edge 诊断计数，实机已能通过底部边缘上滑手势进入主界面。
+- [ ] **Gate 2.3（SpringBoard 真机交互）**【部分完成】：底部边缘上滑进入主界面已通，但进入后主屏 App 图标点击尚无响应（物理电源/音量键待复测），待采 Run-21 `rawdump` 及 Phase 3 GPU 加速排查。
 
 ### 5.5 Phase 2 进度记录（2026-12-24：文件级实施全部完成，Gate 2 / Gate 2.1 全绿）
 

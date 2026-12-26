@@ -11,17 +11,18 @@
  #define OPD_MAX_XFER_SECS     28U  /* 112 KiB per SCSI command */
  #define OPD_RING_SIZE         (512U * 1024U)
  
-@@ -287,6 +285,9 @@
+@@ -287,6 +285,10 @@
  static bool opd_utrl_configured = false;
  static bool opd_gpt_verified = false;
  static bool opd_unixnu_verified = false;
++static uint64_t opd_unixnu_slot_offset_secs = 0;
 +static uint64_t opd_unixnu_first_lba = 0;
 +static uint64_t opd_unixnu_last_lba = 0;
 +static uint64_t opd_unixnu_sectors = 0;
  static uint64_t opd_unixnu_data_min_lba = 0; /* absolute LBA floor; 0 = writes disabled */
  static bool opd_pac_ok = false;
  static volatile bool opd_in_panic_flush = false;
-@@ -590,9 +591,10 @@
+@@ -590,9 +592,10 @@
  	}
  	/* Zone B: unixnu persistent macOS Data window strictly above SHNGROOT */
  	if (opd_unixnu_verified &&
@@ -34,7 +35,7 @@
  		return true;
  	}
  	return false;
-@@ -803,6 +805,47 @@
+@@ -803,6 +806,47 @@
  }
  
  static bool
@@ -82,7 +83,7 @@
  opd_verify_gpt_locked(void)
  {
  	uint32_t cap = opd_rd(OPD_REG_CAP);
-@@ -822,29 +865,21 @@
+@@ -822,29 +866,28 @@
  	snprintf(opd_ufs_info, sizeof(opd_ufs_info),
  	    "XNU-32DMA VER=%08x CAP=%08x blk=%llu*%u pac=%d",
  	    ver, cap, blocks, blksz, opd_pac_ok ? 1 : 0);
@@ -116,14 +117,22 @@
 +	uint64_t ux_first = 0, ux_last = 0, first_u = 0, last_u = 0;
 +	if (opd_scan_lun0_gpt_locked("unixnu", &ux_first, &ux_last, &first_u, &last_u) &&
 +	    ux_first >= first_u && ux_last <= last_u && ux_last < blocks &&
-+	    ux_last > ux_first && (ux_last - ux_first + 1ULL) >= OPD_UNIXNU_MIN_SECTORS) {
-+		opd_unixnu_first_lba = ux_first;
-+		opd_unixnu_last_lba = ux_last;
-+		opd_unixnu_sectors = ux_last - ux_first + 1ULL;
- 		opd_unixnu_verified = true;
++	    ux_last > ux_first) {
++		uint32_t offset_gib = 0;
++		(void)PE_parse_boot_argn("unixnu-offset-gib", &offset_gib, sizeof(offset_gib));
++		uint64_t offset_secs = (uint64_t)offset_gib * 262144ULL;
++		uint64_t part_secs = ux_last - ux_first + 1ULL;
++		if (offset_secs < part_secs && (part_secs - offset_secs) >= OPD_UNIXNU_MIN_SECTORS) {
++			opd_unixnu_slot_offset_secs = offset_secs;
++			opd_unixnu_first_lba = ux_first + offset_secs;
++			opd_unixnu_last_lba = ux_last;
++			opd_unixnu_sectors = part_secs - offset_secs;
++			opd_unixnu_verified = true;
++		}
+-		opd_unixnu_verified = true;
  	}
  	return opd_gpt_verified;
-@@ -864,8 +899,8 @@
+@@ -864,8 +907,8 @@
  	if (!ok) {
  		return -1;
  	}
@@ -134,7 +143,7 @@
  	return 0;
  }
  
-@@ -873,8 +908,8 @@
+@@ -873,8 +916,8 @@
  opd_ufs_unixnu_set_data_min_rel_lba(uint64_t min_rel_lba)
  {
  	opd_hw_acquire(false);
@@ -145,7 +154,7 @@
  	}
  	opd_hw_release();
  }
-@@ -883,7 +918,7 @@
+@@ -883,7 +926,7 @@
  opd_ufs_unixnu_read(uint64_t rel_lba, uint32_t sectors, void *dst)
  {
  	if (!opd_unixnu_verified || !dst || sectors == 0 ||
@@ -154,7 +163,7 @@
  		return -1;
  	}
  	opd_guardian_ping();
-@@ -898,7 +933,7 @@
+@@ -898,7 +941,7 @@
  	while (done < sectors) {
  		uint32_t chunk = sectors - done;
  		if (chunk > OPD_MAX_XFER_SECS) chunk = OPD_MAX_XFER_SECS;
@@ -163,7 +172,7 @@
  		if (rc != 0) break;
  		done += chunk;
  	}
-@@ -910,10 +945,10 @@
+@@ -910,10 +953,10 @@
  opd_ufs_unixnu_write(uint64_t rel_lba, uint32_t sectors, const void *src, int fua)
  {
  	if (!opd_unixnu_verified || !src || sectors == 0 ||
@@ -176,7 +185,7 @@
  	if (opd_unixnu_data_min_lba == 0 || abs_lba < opd_unixnu_data_min_lba) {
  		return -2;
  	}
-@@ -957,15 +992,10 @@
+@@ -957,15 +1000,10 @@
  {
  	opd_hw_acquire(false);
  	bool ok = false;
@@ -192,7 +201,7 @@
 +	uint64_t ux_first = 0, ux_last = 0;
 +	if (opd_unixnu_verified && opd_ufs_ensure_ready_locked() &&
 +	    opd_scan_lun0_gpt_locked("unixnu", &ux_first, &ux_last, NULL, NULL)) {
-+		ok = (ux_first == opd_unixnu_first_lba && ux_last == opd_unixnu_last_lba);
++		ok = (ux_first + opd_unixnu_slot_offset_secs == opd_unixnu_first_lba && ux_last == opd_unixnu_last_lba);
  	}
  	opd_hw_release();
  	return ok ? 1 : 0;

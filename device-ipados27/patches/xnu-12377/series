@@ -19,3 +19,11 @@ ipados27-sheng-tmp-dyld-initial-page-workaround.patch
 ipados27-sheng-bsd-checkpoints.patch
 ipados27-sheng-bootstrap-checkpoints.patch
 ipados27-sheng-startup-failure-log.patch
+# 16GB OPD2513 物理内存窗内的 TZ/Gunyah 保护空洞排除与外部中止诊断（与 macOS 轨对齐）。
+window-memory-excluded-ranges.patch
+platform-error-name-address.patch
+ipados27-sheng-process-exit-log.patch
+cshash-native4k-stats.patch
+cshash-native4k-parallel.patch
+cshash-native4k-lazy.patch
+memwired-cs-lazy-page-chunks.patch

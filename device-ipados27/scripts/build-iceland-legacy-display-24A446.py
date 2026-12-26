@@ -209,8 +209,10 @@ def main():
         raise SystemExit('FATAL: llvm-objcopy not found (PATH, /opt/homebrew/opt/llvm, brew --prefix)')
     recipe_path = tree / 'build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/iokit/DEVELOPMENT/IOPlatformExpert.cpo.json'
     c_recipe_path = tree / 'build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/osfmk/DEVELOPMENT/startup.o.json'
+    bsd_recipe_path = tree / 'build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/bsd/DEVELOPMENT/kern_exec.o.json'
     rec = json.loads(recipe_path.read_text().strip().rstrip(','))
     c_rec = json.loads(c_recipe_path.read_text().strip().rstrip(','))
+    bsd_rec = json.loads(bsd_recipe_path.read_text().strip().rstrip(','))
 
     # Extract compiler, target triple, and sysroot directly from the XNU kernel recipe (works on Linux!)
     clang_bin = rec['arguments'][0]
@@ -250,6 +252,27 @@ def main():
                 '-Wno-missing-designated-field-initializers', '-Wno-unused-but-set-global',
                 '-I', str(tree / '.cache/xnu-work/osfmk'), *extra]
         run(cmd, cwd=c_rec['directory'])
+
+    def compile_bsd_c(src: Path, dst: Path):
+        cmd, argv, i = [], bsd_rec['arguments'], 0
+        while i < len(argv):
+            val = argv[i]
+            if val == bsd_rec['file']:
+                cmd.append(str(src))
+            elif val == '-o':
+                cmd += ['-o', str(dst)]
+                i += 1
+            elif val in ('-MF', '-MT', '-MQ', '-MJ'):
+                i += 1
+            elif val in ('-MD', '-MMD', '-MP'):
+                pass
+            elif val == '-Xclang' and i + 1 < len(argv) and argv[i + 1].startswith('-W'):
+                i += 1
+            elif not val.startswith('-W'):
+                cmd.append(val)
+            i += 1
+        cmd += ['-mgeneral-regs-only', '-Oz', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter']
+        run(cmd, cwd=bsd_rec['directory'])
 
     def compile_cpp(src: Path, dst: Path, extra=()):
         cmd, argv, i = [], rec['arguments'], 0
@@ -464,10 +487,12 @@ public:
 
     support_src = out / 'LegacyDisplaySupport27.cpp'
     support_text = '''// SPDX-License-Identifier: BSD-2-Clause-Patent
+#include <IOKit/IOLib.h>
 #include <IOKit/IOMemoryDescriptor.h>
 #include <libkern/c++/OSDictionary.h>
 #include <libkern/c++/OSNumber.h>
 #include <stdarg.h>
+#include <string.h>
 extern "C" IOMemoryDescriptor *native_legacy_surface_descriptor(OSObject *);
 extern "C" OSObject *native_legacy_surface_create(OSObject *,void *,OSDictionary *);
 extern "C" IOReturn native_legacy_surface_allocate(OSObject *);
@@ -666,22 +691,59 @@ extern "C" const unsigned native_legacy_request_layout[6] = __LEGACY_REQUEST_LAY
 extern "C" bool ml_static_mfree_prepare(uintptr_t vaddr, size_t size) { (void)vaddr; (void)size; return false; }
 
 /* Phase 1 inert stubs: weak-import hooks whose real definitions live in repos not
- * in any Phase 1 archive (sheng BootLog/BootWatchdogPolicy/SourceStorage). A static
- * link FAILS on weak-undefined refs with no definition; a strong def resolves them
- * and satisfies the `if (&sym)` guards. Signatures mirror the weak_import
- * declarations in bsd_init.c / kern_exec.c / debug.c exactly. */
-extern "C" void boot_log_checkpoint(const char *) {}
-extern "C" void boot_log_startup_result(const char *, int) {}
+ * in any Phase 1 archive (sheng BootLog/SourceStorage). A static link FAILS on
+ * weak-undefined refs with no definition; strong defs resolve them and satisfy
+ * `if (&sym)` guards. Signatures mirror the weak_import declarations in
+ * bsd_init.c / kern_exec.c / kern_exit.c / debug.c. sheng_boot_watchdog_policy
+ * is now strong-defined by BootWatchdogPolicy.o in this archive. */
+extern "C" void opd2513_log_putc(char c);
+static void support_opd_puts(const char *s) {
+    if (!s) return;
+    while (*s) opd2513_log_putc(*s++);
+}
+extern "C" void boot_log_checkpoint(const char *stage) {
+    char line[160];
+    snprintf(line, sizeof(line), "[boot-cp] %s\\n", stage ? stage : "(null)");
+    support_opd_puts(line);
+}
+extern "C" void boot_log_startup_result(const char *stage, int result) {
+    char line[192];
+    snprintf(line, sizeof(line), "[boot-res] %s=%d\\n", stage ? stage : "(null)", result);
+    support_opd_puts(line);
+}
+extern "C" void boot_log_process_exit(int pid, const char *name, int status, unsigned space,
+                                      uint64_t code, const char *description, unsigned csflags) {
+    static volatile uint32_t exit_logged = 0;
+    const char *nm = name ? name : "?";
+    const bool key_proc =
+        !strcmp(nm, "backboardd") || !strcmp(nm, "SpringBoard") || !strcmp(nm, "launchd") ||
+        !strcmp(nm, "WindowServer") || !strcmp(nm, "lsd") || !strcmp(nm, "containermanagerd") ||
+        !strcmp(nm, "iconservicesagent") || !strcmp(nm, "PosterBoard") || !strcmp(nm, "runningboardd") ||
+        !strcmp(nm, "UserEventAgent") || !strcmp(nm, "watchdogd") || !strcmp(nm, "mobileactivationd") ||
+        !strcmp(nm, "securityd") || !strcmp(nm, "trustd") || !strcmp(nm, "amfid");
+    if (!key_proc && (!status || status == 9 || status == 15) && space != 3) return;
+    uint32_t n = __atomic_fetch_add(&exit_logged, 1u, __ATOMIC_RELAXED);
+    if (!key_proc && n >= 120u) return;
+    if (key_proc && n >= 300u) return;
+    char line[320];
+    snprintf(line, sizeof(line), "[exit] %s[%d] st=0x%x r=%u/0x%llx cs=0x%x %s\\n",
+             nm, pid, status, space, (unsigned long long)code, csflags,
+             description ? description : "");
+    support_opd_puts(line);
+}
 extern "C" void boot_log_panic_record(const char *, va_list *, unsigned long) {}
 extern "C" volatile uint32_t boot_log_rounds = 0;
 extern "C" void native_source_storage_start(void) {}
-extern "C" int sheng_boot_watchdog_policy(void *, uint64_t) { return 0; }
 '''
     # Inject the 24A446 request-layout constants into the plain-string support file.
     support_text = support_text.replace('__LEGACY_REQUEST_LAYOUT__',
         '{%d, %d, %d, %d, %d, %d}' % (R['rect0'], R['rect1'], R['masks'], R['options'], R['dims'], R['surfaces']))
     support_src.write_text(support_text)
     compile_cpp(support_src, out / 'LegacyDisplaySupport27.o')
+
+    # 4b. Compile BootWatchdogPolicy.c (PE_builtin_boot_args + launchd disabled.plist policy)
+    watchdog_src = pkg / 'BootWatchdogPolicy.c'
+    compile_bsd_c(watchdog_src, out / 'BootWatchdogPolicy.o')
 
     # 5. Compile AppleKeyStoreState (NativeKeyStoreEvents + KeyStoreProbe)
     aks_src = tree / 'drivers/AppleKeyStoreState/NativeKeyStoreEvents.cpp'
@@ -758,7 +820,8 @@ extern "C" int sheng_boot_watchdog_policy(void *, uint64_t) { return 0; }
     archive.unlink(missing_ok=True)
     archive_objs = [
         disp_late, out / 'original-bindings.o', out / 'original-addresses.o',
-        out / 'IcelandLegacyDisplayProbe.o', out / 'LegacyDisplaySupport27.o', gop_late,
+        out / 'IcelandLegacyDisplayProbe.o', out / 'LegacyDisplaySupport27.o',
+        out / 'BootWatchdogPolicy.o', gop_late,
         out / 'KeyStoreProbe.o', aks_late,
         out / 'IcelandDpuDirect.o',
         *usb_objs, *audio_objs, *wifi_objs, *bt_objs, *power_objs, *video_objs, *dp_objs,
@@ -770,7 +833,7 @@ extern "C" int sheng_boot_watchdog_policy(void *, uint64_t) { return 0; }
         gop_dir / 'NativeGOPWire.h', gop_dir / 'NativeHalfCodes.h', gop_dir / 'NativeLatchSchedule.h',
         gop_dir / 'NativeScanReturn.h', gop_dir / 'NativeSnapshotPin.h', gop_dir / 'NativeTimedPresent.h',
         gop_dir / 'NativeGpuTrace.h', gop_dir / 'NativeDpuBackend.h',
-        probe_src, abi_path, pkg / 'KeyStoreProbe.cpp', aks_src,
+        probe_src, watchdog_src, abi_path, pkg / 'KeyStoreProbe.cpp', aks_src,
         dpu_src, pkg / 'power/IcelandBacklight.cpp', sheng_pkg / 'LidClamshell.h',
         pkg / 'dp/build_dp.py', pkg / 'dp/IcelandDp.c',
         pkg / 'dp/iceland_dp_link.h', pkg / 'dp/iceland_dp_modes.h',

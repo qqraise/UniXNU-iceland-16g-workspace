@@ -175,16 +175,14 @@ OPD2513_WDT_SELFTEST = "1"
 "artwork-display-gamut" = "sRGB"
 "product-soc-name" = "Qualcomm Snapdragon 8 Elite Gen 5"
 
+[adt.product.u32]
+thin-bezel = 1
+
 [adt.defaults.u32]
 sleep-disabled = 1
-# AMFI reads /defaults/vmm-present straight from the device tree: with it set AMFI
-# takes its "Booted in a VM" path and never waits for an ApplePMGRNub this SoC cannot
-# publish (the native kernel has no XNU_SHENG_PMGR bridge). Without it AMFI panics
-# "AMFI: No PMGR?" @ConfigurationSettings.cpp:392 (run-13/run-15). Same bypass as the
-# macOS track (UniXNU-iceland board.toml :134) and the dizi/vermeer device records.
-# Identity side effects (MobileGestalt IsVirtualDevice, CoreBrightness VMBLControl)
-# are a later-gate concern: the macOS track hides daemons via vmm-hide +
-# macos-vmm-present-proc-filter.patch; this track has no such patch yet.
+# Prelinked AMFI (com.apple.driver.AppleMobileFileIntegrity) reads /defaults/vmm-present
+# and otherwise panics with "AMFI: No PMGR?" @ConfigurationSettings.cpp:392 (matches
+# macOS iceland, iPadOS 27 sheng, and iOS 27 fuxi).
 vmm-present = 1
 "kern.maxvnodes" = 78848
 
@@ -239,14 +237,20 @@ kernel_args = [
   # alongside the full 13.5 GiB high-DDR physical aperture on the !ARM_LARGE_MEMORY layout.
   "vm_compression_limit=655360",
   "use_contiguous_hint=0",
-  "interrupt-masked-debug-mode=0",
-  "sched_preemption_disable_debug_mode=0",
   "opd2513-panic-reboot=1",
   "native-source-storage=1",
   "native-ufs-root=1",
+  # Dual-OS coexistence: place iPadOS 27 SHNGROOT + 128 GiB Data in the unused
+  # 150..300 GiB upper tail of sda16 ("unixnu"), preserving macOS 27.3 at 0..144.33 GiB.
+  "unixnu-offset-gib=150",
   # Inert: no XNU_SHENG_PMGR bridge is compiled; AMFI bypass is ADT vmm-present.
   "pmgr=2",
   "data-persist=2",
+  "cs-lazy=1",
+  "no-lc=1",
+  "disable-watchdogd=1",
+  "lite=1",
+  "gpu-addon=1",
   "offline-legacy-register=1",
   "offline-legacy-gop=1",
   "offline-legacy-unit-scale=2",
@@ -255,19 +259,11 @@ kernel_args = [
   "offline-legacy-transfer=1",
   "offline-legacy-cpu-present=1",
   "offline-legacy-phase=4",
-  # Phase 3: Adreno 840 kernel GPU + DPU 13.0 direct-scan preparation.
-  # offline-legacy-* GOP params stay until DPU direct scanout is verified on
-  # hardware; dpu-ubwc=2 is deferred to the hardware gate round.
+  # Gate 1.4/1.5 CPU/GOP first-boot display handover (Phase 3 GPU/DPU args stripped while gpu_addon=false).
   "offline-mobile-graphics-load=1",
   "offline-mobile-graphics-client=1",
-  "gpu-power=9",
-  "gpu-metal=1",
-  "gpu-dcvs=1",
-  "gpu-addon=1",
-  "dpu-scanout=2",
-  "dpu-vblank=1",
   "vsync=120",
-  "fb-gpu=1",
+  "vsync-fixed=1",
   "fb-bgra=1",
   "backlight=1",
   "offline-key-events=1",
@@ -281,13 +277,7 @@ kernel_args = [
   "smp=1",
   "armcpu-spi-ipi=1",
   "armcpu-self-ipi=1",
-  # Phase 4: peripheral enable switches. Each probe is gated by its own boot-arg
-  # (IcelandLegacyDisplayProbe.cpp:800-809 fans out to the six subsystem probes)
-  # and stays inert until the matching closed-source firmware is present, so these
-  # are safe to set ahead of the hardware gate rounds. Arg names are taken from the
-  # iceland probe sources, NOT copied from the sheng board (which reads bluetooth=).
-  # Wi-Fi 7 (WCN7860) + Bluetooth (QUP3 SE5): iceland reads wifi= / bt=.
-  "wifi=5",
+  # Phase 4: peripheral enable switches (wifi=5 temporarily removed for Gate 1.4/1.5 noise-free bring-up).
   "bt=1",
   # Audio (NativeIOA2Audio + ADSP) and USB (DWC3): adsp= / audio= / usb=.
   "adsp=2",
