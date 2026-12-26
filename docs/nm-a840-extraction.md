@@ -68,7 +68,7 @@ A840 内容的来源提交（`e6fc480..pr97` 共 28 个提交）：
 
 ## 4. 建议套用顺序（相对 `7b8620c`）
 
-1. **先合 #106**（`mergeable=true`，58 文件 +7430/-707）：`NmGpuProfile` 解耦 + Mesa `6faf5977` pin + `a8xx_*.xml.h` + Gen8 IR3。这是 A840 常量的宿主表。
+1. **先合 #106**（`mergeable=true`，58 文件 +7430/-707）：`NmGpuProfile` 解耦 + `a8xx_*.xml.h` + Gen8 IR3。这是 A840 常量的宿主表。**Mesa pin 维持基线 `85fda3b`，不换 `6faf5977`**（裁决 #1，2026-12-26 深度核验收口，见 §5）：PR97 内嵌的 Mesa 补丁 000{3,4,5} 中仅 `0005` 有真实增量且需机械重锚（`ir3_compiler.h` 锚点 `lower_draw_id` → `shared_push_consts` 后），`0003`/`0004` 对 `85fda3b` 为 no-op/零增量，弃用。
 2. **再套 `0004` + `0005` + `0001`**（**已完成收口，2026-12-26**）：
    - `0004`（schema 移植进 pr106 profile-table，裁决 #3 执行产物）+ `0005`（backend 拒绝契约测试）已在纯净 `0f2855a` 树上验证套用并全绿（§3.1b），两者纯加性、互不冲突。
    - `0001`（chip.rs 等核心新文件）：其 `use` 清单 43 符号全部由 `0004` 提供（parity 已验证），但 chip.rs 在 #97 中的接线（`mod chip;`）位于被舍弃的 lib.rs 重构内——**套 `0001` 时 chip.rs 暂不接线**（未接线的 `mod` 文件不编译，无风险）；待真机轮 A8XX emitter 启用时再决定接线形态。
@@ -81,7 +81,12 @@ A840 内容的来源提交（`e6fc480..pr97` 共 28 个提交）：
 
 **已裁决（用户 2026-12-26）：**
 
-1. **Mesa 集成策略 → 维持基线 `85fda3b` + `patches/000{3,4,5}`**。理由：`85fda3b` 的 `freedreno_devices.py` 已含 SM8850 条目（`:1306-1325`/`:1396-1415`），沿用可避免升级 `6faf5977` 给现有 Route B（Turnip `85fda3b` 120Hz）引入回归风险，且 Route A / Route B 共享同一 Mesa pin 基线。**遗留验证项**：ir3 补丁 000{3,4,5} 头注释指向 mesa-iceland-nm `8f28923772f1`，合入前需确认其与 `85fda3b` 的派生关系（补丁是否直接适用于 `85fda3b` 树）。
+1. **Mesa 集成策略 → 维持基线 `85fda3b` + `patches/000{3,4,5}`**。理由：`85fda3b` 的 `freedreno_devices.py` 已含 SM8850 条目（`:1306-1325`/`:1396-1415`），沿用可避免升级 `6faf5977` 给现有 Route B（Turnip `85fda3b` 120Hz）引入回归风险，且 Route A / Route B 共享同一 Mesa pin 基线。
+   - **派生关系核验（2026-12-26 深度收口，证据链全闭合）**：ir3 补丁 000{3,4,5} 头注释指向 mesa-iceland-nm `8f28923772f1`（0003/0005），0004 指向 `1b7dfc3d56f4`。三者均**不派生自**基线 pin `85fda3b`：`8f289237` 所在 fork 仓库本地与公开镜像均不可得（GitLab 被 Anubis 拦截、GitHub 镜像 404、chromium mirror fetch 失败），但其定义性特征——`0003` 头注释自证"nir_intrinsic_load_global_ir3 no longer exists"——而 `85fda3b` 中该 intrinsic 仍被 `ir3_a6xx.c:501`/`ir3_compiler_nir.c:2915`/`ir3_nir_analyze_ubo_ranges.c:24` 消费，足以证明分叉；`1b7dfc3d` 则由 `checkouts/iceland-gpu-userland/patches/mesa-c1-tu-cs-failed-stream-pr206.patch` 头注（"85fda3b3 与 1b7dfc3d 之间上游新增的机制被回移"）证明是 `85fda3b` **之后**的上游提交。全部核验基于 `checkouts/UniXNU/.cache/mesa-work`（HEAD 即 `85fda3b`）树实测：
+     - **`0003` → 弃用，不套**（语义 no-op）。文本可干净套用（`git apply --check` 通过），但给 `ir3` `instr_cost` 加的 `case nir_intrinsic_load_global:` 在 `85fda3b` 无任何效果：(a) 主路径上 plain `load_global` 不出现——Turnip driver 把描述符/inline-uniform 载入转成 `load_global_ir3`（`tu_shader.cc:1138`/`1676-1677`），UBO 载入在 preamble 阶段仍是 `load_ubo`（`ir3_nir_lower_ubo_loads` 在管线 2262 行、`ir3_nir_opt_preamble` 在 2244 行，降级发生在 preamble 之后）；(b) plain `load_global` 不在 generic `nir_opt_preamble.c` 可动列表（`:195-256` 只有 `load_ubo`:200/`load_global_ir3`:252/`load_global_bounded`:248），即使出现也不可提升。其意图（uniform load 提升进 preamble）在 `85fda3b` **已由现有机制覆盖**：`load_ubo` 可动 + `instr_cost` 8 → 提升；inline uniforms 为 `load_global_ir3` 可动（ACCESS_CAN_REORDER）→ 提升。该补丁只在 fork 树（`load_global_ir3` 已被上游移除、载入回落为 plain `load_global`）才有意义，且需配套 fork 对 generic 可动列表的同源改动才生效。
+     - **`0004` → 弃用，不套**（零增量）。面向 `1b7dfc3d` 新基线（`u_memstream_get` API、`with_gfx_compute` 在行 1085），三处目标在 `85fda3b` 均已存在等价实现：meson `with_gfx_compute` 已含 `with_tools.contains('freedreno')`（行 987）；`cache_ops_aarch64.c` 已有 `__APPLE__` CTR_EL0 SIGILL 守卫；`ir3_shader.c` roundtrip 已用可工作的 `open_memstream`/`fmemopen` 形态（`create_roundtrip_variant`，`:343-385`，写流 `open_memstream` + 读流 `fmemopen`，`u_memstream_get` 是其后的包装 API）。套用失败（`meson.build:1085`/`ir3_shader.c:422`/`cache_ops_aarch64.c:29` 均不匹配）与"已覆盖"结论互证。
+     - **`0005` → 机械重基后可用**（部分可移植）。`ir3_preamble.c` hunk 对 `85fda3b` 干净套用（给 `ir3_imm_const_to_preamble` 加 `options.imm_consts_via_preamble` 门控，方向与 UniXNU `4b41aac01a` 一致：gen≥8 走 preamble 上传 immediates）；但 `ir3_compiler.h` hunk 锚点 `lower_draw_id` 在 `85fda3b` 不存在（套用失败），需把 `bool imm_consts_via_preamble;` 声明重锚到 `85fda3b` 的 `ir3_compiler_options`（`shared_push_consts` 之后、`dual_color_blend_by_location`/`uche_trap_base` 之前）。仅套 preamble hunk 会引用未声明字段 → 编译错误，故两 hunk 必须一起重锚。A830/A840 在 `85fda3b` 继承 `a7xx_gen3` 的 `load_shader_consts_via_preamble=True`（`0xffff44050000`/KGSL `0x44050001` 条目），preamble 常量路径本身已通，`0005` 只补 immediates 的 opt-in 开关——离线可备好，实际启用属 Gate 3.1 真机轮事项。
+     - **结论**：维持 pin `85fda3b` 不变（裁决 #1 主体不变），但 `patches/000{3,4,5}` 的采纳范围收窄为：**`0005`（重锚后）仅此一份有真实增量**；`0003`/`0004` 对 `85fda3b` 为 no-op/零增量，弃用。判据从"可否文本套用"升级为"语义有效性"：套用干净 ≠ 有效。
 2. **#97 结构性重写 → 不整体采纳**。-69564 行的 mm/ffi/ir3 跨基线重写（merge-base `e6fc480` 落后 61 提交）维护成本与隐性回归风险过高；继续沿用**从 `7b8620c` 出发逐层打补丁**的增量策略：`0001` + `0002` + `0003` + 剩余 5 份 draft-hunks 收口（优先 `transport.rs`、`backend lib.rs`）。
 3. **#106 vs `0003` schema 冲突 → 移植进 profile-table 形态**。**已执行（2026-12-26 收口）**：产出 `0004`（schema 移植，+116 纯加性）+ `0005`（拒绝契约测试），在纯净 `0f2855a` 树上套用验证全绿（§3.1b）；transport.rs 零改动。A840 profile 采用 `support_flags: PROFILE_KNOWN` 仅识别（见第 4 条）。长期看 profile-table 比散落 chip-id 判断易维护；双 ID 问题（`0x44050000` vs `0x44050001`）以 `_KGSL` 别名 shim 暂悬，按内核 GetDeviceInfo 实际回答最终裁决。
 4. **A840 support_flags → `PROFILE_KNOWN` 仅识别**（用户裁决 2026-12-26）：连 `AIR_IR3` 也不给——A840 的 ir3 路径在 `85fda3b`+补丁上同样未验证。iceland 测试收口为拒绝契约测试（期望 `UnimplementedChip`）；`XNU_SUBMIT`/`PM4_EMIT` 留待 Gate 3.1 真机轮启用。
@@ -134,4 +139,20 @@ cargo test --offline -p backend-xnu-adreno                # 25/25（24 原有+1 
 cargo test --offline -p native-metal-schema -p metal-plan # 51+5 全绿
 clang -fsyntax-only -I schema/include + 10 条 _Static_assert
 # 0001 chip.rs 43 符号 use 清单 vs resource.rs parity 校验
+```
+
+Mesa 派生关系核验的复现方式（裁决 #1，深度收口）：
+
+```sh
+MW=checkouts/UniXNU/.cache/mesa-work            # HEAD 即 pin 85fda3b（depth-1）
+MC=<临时目录>/mesa-check                        # 从 pr97(b748690) 抽出的 0003/0004/0005
+# 1. 文本套用检查：0003 CLEAN；0004/0005 FAIL（锚点/行号不匹配）
+git -C "$MW" apply --check "$MC"/000{3,4,5}-*.patch
+# 2. 0003 语义 no-op 证据链：
+grep -Fn 'nir_intrinsic_load_global' "$MW/src/compiler/nir/nir_opt_preamble.c"   # 无 plain load_global（:200 load_ubo/:252 load_global_ir3/:248 bounded）
+grep -rn 'nir_load_global_ir3(' "$MW/src/"                                      # tu_shader.cc:1138/1677 driver 转 ir3 载入
+grep -n 'ir3_nir_opt_preamble\|ir3_nir_lower_ubo_loads' "$MW/src/freedreno/ir3/ir3_nir.c"  # 2244 preamble < 2262 ubo 降级
+sed -n '1243,1360p' "$MW/src/freedreno/common/freedreno_devices.py"             # A830 继承 a7xx_gen3 → load_shader_consts_via_preamble=True
+# 3. 0004 零增量证据：meson with_gfx_compute(:987 已含 freedreno)、ir3_shader.c roundtrip(:343-385 open_memstream/fmemopen)、cache_ops_aarch64.c __APPLE__ 守卫
+# 4. 0005 重锚点：85fda3b 的 ir3_compiler_options 以 lower_base_vertex/shared_push_consts/dual_color_blend_by_location/uche_trap_base 收尾（无 lower_draw_id）
 ```
