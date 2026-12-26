@@ -1,0 +1,27 @@
+diff --git a/cpp/air-to-nir/include/air_to_nir/air_to_nir_cabi.h b/cpp/air-to-nir/include/air_to_nir/air_to_nir_cabi.h
+index 7ed1d40..2fb9ed1 100644
+--- a/cpp/air-to-nir/include/air_to_nir/air_to_nir_cabi.h
++++ b/cpp/air-to-nir/include/air_to_nir/air_to_nir_cabi.h
+@@ -15,6 +15,7 @@ extern "C" {
+ #define NM_AIR_CHIP_ADRENO_740      UINT32_C(0x43050a01)
+ #define NM_AIR_CHIP_ADRENO_750      UINT32_C(0x43051401)
+ #define NM_AIR_CHIP_ADRENO_830      UINT32_C(0x44050001)
++#define NM_AIR_CHIP_ADRENO_840      UINT32_C(0x44050a31) /* a8xx_gen2, Mesa 0xffff44050A31. Recognition-only: no profile arm until Gate 3.1 lands hardware-verified policy, so nm_air_chip_profile_for_chip() rejects it (NULL) exactly like an unknown chip. */
+ #define NM_AIR_CABI_VERSION         UINT32_C(6) /* v6: runtime UBO integer-divisor specialization + global_addr_buffer_mask + is_constant_buffer */
+ #define NM_AIR_MAX_SAMPLER_PREFETCH UINT32_C(4)
+ #define NM_AIR_MAX_UBO_DIV_SPECS    UINT32_C(8)
+diff --git a/cpp/air-to-nir/tests/test_air_a830_ir3.cpp b/cpp/air-to-nir/tests/test_air_a830_ir3.cpp
+index 7e37c3c..40b61bb 100644
+--- a/cpp/air-to-nir/tests/test_air_a830_ir3.cpp
++++ b/cpp/air-to-nir/tests/test_air_a830_ir3.cpp
+@@ -36,6 +36,10 @@ bool test_profiles_pvtmem_and_cache_keys_offline() {
+     const NmAirChipProfile *p830 = nm_air_chip_profile_for_chip(NM_AIR_CHIP_ADRENO_830);
+     if (!check(p740 && p750 && p830, "known chip profiles present")) return false;
+     if (!check(nm_air_chip_profile_for_chip(0x12345678u) == nullptr, "unknown chip profile is NULL")) return false;
++    // iceland A840 (0x44050a31, a8xx_gen2): recognized chip-id constant, but no profile arm until
++    // Gate 3.1 lands hardware-verified policy — the C surface must reject it like an unknown chip.
++    if (!check(nm_air_chip_profile_for_chip(NM_AIR_CHIP_ADRENO_840) == nullptr,
++               "A840 recognized-but-rejected (no profile arm until Gate 3.1)")) return false;
+ 
+     if (!check(p740->gpu_gen == 7u && p740->air_ir3_supported == 1u &&
+                p740->supports_double_threadsize == 1u && p740->pvtmem_double_per_wave == 0u,

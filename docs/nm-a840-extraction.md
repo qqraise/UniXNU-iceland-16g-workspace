@@ -54,9 +54,24 @@ A840 内容的来源提交（`e6fc480..pr97` 共 28 个提交）：
 
 **VA 缺口记录（Gate 3.1 待办）**：pr106 mock 的 `GET_DEVICE_INFO` 硬编码 `va_start: ADRENO740_VA_START`（`0x1_0000_0000`）——与 A840 `VA_START_DEFAULT` 巧合同值，离线拒绝测试不受影响；但 `va_size` 取 `ADRENO740_VA_SIZE`（`0xFFFF_0000_0000`）≠ A840 的 `0x1_0000_0000`，真机轮 A840 可执行化时需在 mock 补 `va_size_override` 并确认内核 GetDeviceInfo 返回正确 VA 事实。
 
+### 3.1c cabi.h 识别常量补丁（`0006`，cabi.h 草稿收口，2026-12-26）
+
+**草稿不可直接套用的原因**：`draft-hunks/cpp__air-to-nir__…__air_to_nir_cabi.h.patch` 面向 pr97 旧结构（merge-base `e6fc480`），其 diff 充满破坏性回退——CABI v6→v5、删 `NM_AIR_MAX_UBO_DIV_SPECS`/`global_addr_buffer_mask`/`idiv_ubo` 运行时 UBO 特化——与 pr106 现行 v6 冲突，直接套用即回退已验证特性。
+
+**收口方式**：从 pr97 提取纯加性 A840 内容，手工移植进 pr106 的 `NmAirChipProfile` 表形态，产出 `0006-air-cabi-a840-recognize-only.patch`（2 文件，+5/-0 纯加性）：
+
+| 文件 | 内容 |
+|---|---|
+| `air_to_nir_cabi.h` | 仅加识别常量 `NM_AIR_CHIP_ADRENO_840 UINT32_C(0x44050a31)`。**不加 kA840 profile 臂**：硬件策略值离线不可验证，且 A840 本就走"仅识别"（裁决 #4）；`nm_air_chip_profile_for_chip` 对未知 chip 返回 NULL，恰好免费获得"识别但拒绝"行为 |
+| `test_air_a830_ir3.cpp` | 在既有 offline 测试函数 `test_profiles_pvtmem_and_cache_keys_offline()`（stub 模式下始终运行）追加 A840 拒绝契约检查，镜像 schema/backend 侧 `0004`/`0005` 的做法 |
+
+**函数声明整体推迟到 Gate 3.1**：pr97 的 `nm_air_compiler_chip_id()`/`nm_air_a840_imm_preamble_enabled()` 是跨文件机制（`air_cache.cpp:566` 缓存 tag、objc `.mm:17207` 引用），pr106 完全没有这套机制；只加头文件声明会留悬空符号。imm_preamble 的 boot-word/env 门控实现（cabi.cpp:380）连同机制本体待真机轮随 `0005`（Mesa 重锚）一起落地。
+
+**0006 验证记录**（均实测通过，纯净 `0f2855a` 临时工作树上执行）：`git apply --check` + `git apply` 干净套用；stub 模式 `cabi.cpp`/`air_cache.cpp` 编译（`-Wall -Wextra -Werror`）绿；offline 套件链接运行 `[PASS] offline_profiles_pvtmem_and_cache_keys`、`failures=0`（含新增 A840 拒绝检查；链接期 harness stub 仅提供 `compile_air_entry_to_ir3` 返回 `BACKEND_UNAVAILABLE`，**不属交付物**）；头文件 6 条 `_Static_assert`（740/750/830/840 ID + CABI v6 不变 + `UBO_DIV_SPECS` 不变）全绿。
+
 ### 3.2 草稿 hunk（`draft-hunks/`，关键词 `840|iceland` 选取，**结构上可 apply，语义上需手工补齐**）
 
-原两份 schema 草稿已由 `0003` 补全取代（2026-12-26）。其余 5 份仍为草稿：
+原两份 schema 草稿已由 `0003` 补全取代（2026-12-26）。其余 5 份中 3 份已收口（transport、backend `lib.rs`、`air_to_nir_cabi.h`），余 2 份（ffi `lib.rs`、objc `.mm`）仍为草稿：
 
 | 文件 | 保留 hunk | 行数 | 已知缺口 |
 |---|---|---|---|
@@ -64,7 +79,7 @@ A840 内容的来源提交（`e6fc480..pr97` 共 28 个提交）：
 | `rust__backend-xnu-adreno__src__lib.rs.patch` | 3/56 | 292 | **已由 `0005` 取代**（2026-12-26 收口）：A840 收口仅需拒绝契约测试（`0005`），gen8 UBWC 门控与 A830 mode-5 策略明确不取。保留仅作溯源 |
 | `rust__native-metal-v2-ffi__src__lib.rs.patch` | 19/179 | 3053 | iceland NMF3 border 表、empty-batch elision、LRZ scratch 4 MiB 等；与 A830 重构深度交织 |
 | `objc__NativeAdrenoMetalV2__NativeAdrenoMetalV2.mm.patch` | 66/749 | 3642 | `NM_A840_*` 特性开关族（D24S8/ASTC/ETC2/XR10/UBWC_DEPTH/UBWC_TEX/SHARED_UBWC/RT_POLICY_CACHE）、`NOCACHE`/`nm-disk-cache=0`、volatile purge 门控 |
-| `cpp__air-to-nir__…__air_to_nir_cabi.h.patch` | 2/12 | 30 | Gen8 IR3 编译入口（与 #106 同区域，注意先后） |
+| `cpp__air-to-nir__include__air_to_nir__air_to_nir_cabi.h.patch` | 2/12 | 30 | **已由 `0006` 取代**（2026-12-26 收口，见 §3.1c）：草稿面向 pr97 旧结构、含破坏性回退（CABI v6→v5、删 `UBO_DIV_SPECS` 等），不可直接套用；`0006` 为 pr106 表形态加性移植（仅识别常量 + 拒绝契约测试）。保留仅作溯源 |
 
 ## 4. 建议套用顺序（相对 `7b8620c`）
 
@@ -74,7 +89,7 @@ A840 内容的来源提交（`e6fc480..pr97` 共 28 个提交）：
    - `0001`（chip.rs 等核心新文件）：其 `use` 清单 43 符号全部由 `0004` 提供（parity 已验证），但 chip.rs 在 #97 中的接线（`mod chip;`）位于被舍弃的 lib.rs 重构内——**套 `0001` 时 chip.rs 暂不接线**（未接线的 `mod` 文件不编译，无风险）；待真机轮 A8XX emitter 启用时再决定接线形态。
    - **`0003` 不再需要**（基线形态补丁，仅当不走 #106 路线时使用；裁决 #3 选择了 #106 路线）。
 3. **PM4 后端二选一**：`0002`（#97 的 `pm4-a8xx`+`pm4-a830` 独立目录路线）vs #104 的 `cpp/pm4-a740/*_a830.*` 同目录路线。**不要同时合**。既然目标是 A840 且 #97 已有 `a8xx_gen2` 分型与 iceland 开关族，建议以 `0002` 为蓝本（apply check 对 pr106 已通过，与 #106 无冲突）。
-4. **手工补齐剩余 draft-hunks**：ffi `lib.rs`、objc `.mm`、`air_to_nir_cabi.h` 三份（transport/lib.rs 两份已收口，见 §3.2）；每补一块跑对应的 `a8xx_*_test`（#97 自带 6 个路由/性能测试，已含在 `0002`）。
+4. **手工补齐剩余 draft-hunks**：ffi `lib.rs`、objc `.mm` 两份（transport/`lib.rs`/`air_to_nir_cabi.h` 三份已收口，见 §3.2 与 §3.1c）。收口方式与 `0006` 相同：**从 pr97 提取纯加性 A840 内容，手工移植到 pr106 形态，pr97 的结构性重写整体弃用**（裁决 #2）——ffi 侧 ~21080→~17070 行、objc 侧 ~39k→~31.7k 行的跨基线重写不可直套；每补一块跑对应的 `a8xx_*_test`（#97 自带 6 个路由/性能测试，已含在 `0002`）。
 5. **构建链接入**：`scripts/build-gpu-userland.sh` 增加 `--target ipados27`（服务名 `IOAcceleratorES`，`PLAN.md` §6.3），用 `tools/a830-build-config` 的 `-DNM_ICELAND_BUILD_TAG` 生成缓存键 `+iceland-<tag>`。
 
 ## 5. 决策点（四项已于 2026-12-26 裁决；余一项持续阻塞）
@@ -139,6 +154,20 @@ cargo test --offline -p backend-xnu-adreno                # 25/25（24 原有+1 
 cargo test --offline -p native-metal-schema -p metal-plan # 51+5 全绿
 clang -fsyntax-only -I schema/include + 10 条 _Static_assert
 # 0001 chip.rs 43 符号 use 清单 vs resource.rs parity 校验
+```
+
+`0006`（cabi.h 识别常量，cabi.h 草稿收口）生成与验证方式：
+
+```sh
+# 1. 在纯净 0f2855a 工作树中手工加性编辑（草稿不可直套，见 §3.1c）：
+#    cpp/air-to-nir/include/air_to_nir/air_to_nir_cabi.h: NM_AIR_CHIP_ADRENO_840 常量（无 profile 臂）
+#    cpp/air-to-nir/tests/test_air_a830_ir3.cpp: offline 测试函数追加 A840 拒绝契约检查
+# 2. git diff > 0006-air-cabi-a840-recognize-only.patch
+# 3. 验证（全部通过，纯净 0f2855a 临时工作树上执行）：
+git apply --check 0006-...patch && git apply 0006-...patch   # 干净套用
+# stub 模式编译 cabi.cpp/air_cache.cpp（-Wall -Wextra -Werror）
+# offline 套件链接运行（harness stub 仅提供 compile_air_entry_to_ir3，非交付物）：failures=0
+clang -fsyntax-only + 6 条 _Static_assert（4 chip ID + CABI v6 + UBO_DIV_SPECS 不变）
 ```
 
 Mesa 派生关系核验的复现方式（裁决 #1，深度收口）：
