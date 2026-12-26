@@ -1,0 +1,22 @@
+diff --git a/NativeGOPPresenter.cpp b/NativeGOPPresenter.cpp
+--- a/NativeGOPPresenter.cpp
++++ b/NativeGOPPresenter.cpp
+@@ -58,7 +58,8 @@
+ public:
+     void setMemorySource(IOService *source) {memorySource=source;}
+     static IOReturn handoffCall(uint32_t op,task_t task,const void *in,size_t inSize,void *out,size_t outSize);
+     static IOMemoryDescriptor *handoffMemory();
++    static void handoffAbandon();
+     bool offer(void *display,IOMemoryDescriptor *,uint64_t stride,uint32_t width,uint32_t height,uint32_t format);
+ private:
+     IOReturn transfer(task_t,const NGPPresent &,NGPTransfer *);
+@@ -291,5 +292,9 @@
+ extern "C" IOReturn native_gop_handoff_call(uint32_t op,task_t task,const void *in,size_t inSize,void *out,size_t outSize) {
+     return NativeGOPPresenter::handoffCall(op,task,in,inSize,out,outSize);
+ }
+ extern "C" IOMemoryDescriptor *native_gop_handoff_memory(void) {return NativeGOPPresenter::handoffMemory();}
++void NativeGOPPresenter::handoffAbandon() {
++    if(NativeGOPPresenter *p=gHandoff)p->abandonSwap();
++}
++extern "C" void native_gop_handoff_abandon(void) {NativeGOPPresenter::handoffAbandon();}
+ IOReturn NativeGOPPresenter::newUserClient(task_t task,void *security,UInt32 type,OSDictionary *properties,IOUserClient **out) {

@@ -35,6 +35,44 @@ else
   exit 1
 fi
 
+apply_submod_patch() {
+  local dir="$1"
+  local patch="$2"
+  local name
+  name="$(basename "$patch")"
+  if git -C "$dir" apply --reverse --check "$patch" >/dev/null 2>&1; then
+    echo "    $name: already applied"
+  elif git -C "$dir" apply --check "$patch" >/dev/null 2>&1; then
+    git -C "$dir" apply "$patch"
+    echo "    $name: applied"
+  else
+    echo "ERROR: $name does not apply cleanly to $dir" >&2
+    git -C "$dir" apply --check "$patch" || true
+    exit 1
+  fi
+}
+
+echo "==> Phase 3 fix: abandon 0x4148 GPU scanout hand-off on clientClose/free"
+apply_submod_patch "$UNIXNU_DIR/drivers/GopFramebuffer" "$WS_ROOT/patches/ipados27/gop-handoff-abandon-on-close.patch"
+apply_submod_patch "$UNIXNU_DIR/drivers/Adreno740" "$WS_ROOT/patches/ipados27/adreno740-handoff-abandon-on-close.patch"
+
+echo "==> Phase 3 fix: SM8850P DPU 13.0 linear direct scanout in NativeLegacyDisplay"
+apply_submod_patch "$UNIXNU_DIR/drivers/GopFramebuffer" "$WS_ROOT/patches/ipados27/gop-iceland-dpu-direct.patch"
+
+echo "==> Phase 3 fix: Mesa Turnip ir3_spill sparse next-use (avoid OOM NULL write)"
+cp "$WS_ROOT/patches/ipados27/mesa-ir3-spill-sparse-next-use.patch" "$UNIXNU_DIR/patches/mesa/ir3-spill-sparse-next-use.patch"
+apply_submod_patch "$UNIXNU_DIR" "$WS_ROOT/patches/ipados27/unixnu-register-ir3-spill-patch.patch"
+MESA_WORK="$UNIXNU_DIR/out/iceland/ipados-27.0.1-24A446/iceland_ipados27_4k/tree/.cache/mesa-work"
+if [ -L "$MESA_WORK" ]; then
+  MESA_TARGET="$(readlink "$MESA_WORK")"
+  echo "    isolating $MESA_WORK via APFS CoW clone from $MESA_TARGET"
+  rm "$MESA_WORK"
+  cp -cR "$MESA_TARGET" "$MESA_WORK"
+fi
+if [ -e "$MESA_WORK/.git" ]; then
+  apply_submod_patch "$MESA_WORK" "$WS_ROOT/patches/ipados27/mesa-ir3-spill-sparse-next-use.patch"
+fi
+
 echo "==> Phase 1 fix: sync device overlay into UniXNU-iceland"
 cp "$OVERLAY/board-ipados27.toml" "$ICELAND_DIR/board.toml"
 cp "$OVERLAY/prelink-regression-ipados27.json" "$ICELAND_DIR/prelink-regression-ipados27.json"

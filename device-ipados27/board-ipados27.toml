@@ -38,6 +38,8 @@ include = [
   "ArmSmmu4K",
   "AdrenoFirmware",
   "AdrenoPM4",
+  "Adreno740",
+  "AdrenoMetal",
 ]
 
 [kernel]
@@ -68,6 +70,9 @@ archives = [
 # QcomGeniSpi dependency chain from this provider entry.
 [kernel.embedded_components]
 ShengHidInput = "device:scripts/build-iceland-touch-24A446.py"
+# Adreno740's archive (build/adreno740/libAdreno740.a) is owned by
+# build-iceland-adreno840.py (A840 overrides + IcelandGpuPower, mirrors macOS board.toml).
+Adreno740 = "build-iceland-adreno840.py"
 
 [kernel.prelink]
 # Phase 1 keeps the profile regression bounds; the device copy drops only the
@@ -251,6 +256,16 @@ kernel_args = [
   "disable-watchdogd=1",
   "lite=1",
   "gpu-addon=1",
+  "gpu-metal=1",
+  # Gate 3.3: SM8850P DPU 13.0 linear zero-copy direct scanout (dpu-direct=1),
+  # GPU framebuffer scanout hand-off fallback (NativeGOPPresenter 0x4148),
+  # GMU 16 ms DCVS (avoids 1200 MHz thermal soak), sRGB half-float decode,
+  # and freeze floating wallpaper after first frame (eliminates idle 120 FPS thermal burn).
+  "dpu-direct=1",
+  "fb-gpu=1",
+  "fb-half=2",
+  "iceland-gpu-dcvs=1",
+  "wallpaper-freeze=1",
   "offline-legacy-register=1",
   "offline-legacy-gop=1",
   "offline-legacy-unit-scale=2",
@@ -259,7 +274,7 @@ kernel_args = [
   "offline-legacy-transfer=1",
   "offline-legacy-cpu-present=1",
   "offline-legacy-phase=4",
-  # Gate 1.4/1.5 CPU/GOP first-boot display handover (Phase 3 GPU/DPU args stripped while gpu_addon=false).
+  # Gate 3.3 DPU 13.0 linear zero-copy direct scanout (dpu-direct=1) with fb-gpu=1 fallback.
   "offline-mobile-graphics-load=1",
   "offline-mobile-graphics-client=1",
   "vsync=120",
@@ -321,9 +336,12 @@ tool = "scripts/build-boot-runtime.py"
 target = "ios27"
 build = "24A446"
 data_gib = 128
-# Gate 1.4/1.5 first-boot milestone: skip userland Metal addon so the payload
-# build does not pull the userland GPU route before Gate 3.1 decides it.
-gpu_addon = false
+# Gate 3.2 (Route B): Turnip (Mesa 85fda3b, native A840) + AdrenoMetal/metal2vulkan
+# ios27 4 KiB pages + PNG wallpaper overlays; keep apple_auth_compat isolated off.
+gpu_addon = true
+gpu_backend = "m2v"
+wallpapers = ["ipados27", "ipados27-floating"]
+apple_auth_compat = false
 skip_setup = true
 # apfs-boot-shim=1 removed for Phase 1 (native-ufs-root=1 path), so the owner
 # apfs_boot_util addon is not built (macOS-only, docs/reference/configuration.md).

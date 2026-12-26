@@ -211,7 +211,7 @@
 - [x] **Gate 2.1（编译与 PAC vtable）**【文件级 ✅】：`build_touch` 对 `11IOHIDDevice` 全部槽位 PAC discriminator 校验 100% 通过，`XnuPrelink` 无未解析符号——Gate 2 全量构建通过 + check-pac 586 slots / 0 untyped PAC + check-undef 0 missing（`.todo-phase2.md`）。
 - [x] **Gate 2.2（硬件初始化与坐标上报）**：内核日志确认 `NT36536` 固件下载成功、触点坐标上报正常且无 SPI 超时/中断风暴。
   - 记录（Run-20/21，2026-12-26）：Run-20 `rawdump` 验证 `NT36536` 硬件扫描与 `rot=1` 横屏坐标正确（`PID=0x01f1 ver=0x15`，`event #1..#27`）；Run-21 修复 `IcelandHidProbe.cpp`（移除 `!XNU_TARGET_OS_OSX` 下 `displayUUID` 判据导致的无限属性刷屏、改为 2 ms `digitizerPairGuard` 并在注册后 10 s 退出、移除冗余 `registerService()`、注册 `NativeHidPowerKey`）并在 `IcelandTouchProbe.cpp` 增加 HID/edge 诊断计数，实机已能通过底部边缘上滑手势进入主界面。
-- [ ] **Gate 2.3（SpringBoard 真机交互）**【部分完成】：底部边缘上滑进入主界面已通，但进入后主屏 App 图标点击尚无响应（物理电源/音量键待复测），待采 Run-21 `rawdump` 及 Phase 3 GPU 加速排查。
+- [ ] **Gate 2.3（SpringBoard 真机交互）**【基本完成】：Run-23..26 在 Phase 3 GPU 加速下，主屏滑动、App 启动与交互（设置 / 照片 / 地图 / 小组件）均已实机验证流畅；仅剩物理电源/音量键复测。
 
 ### 5.5 Phase 2 进度记录（2026-12-24：文件级实施全部完成，Gate 2 / Gate 2.1 全绿）
 
@@ -238,13 +238,13 @@
 
 > **阶段目标**：启用 **Adreno 840 (`chip_id 0x44050a31`, `gen8_2_1`)** 内核 KMD 与用户态 Metal 渲染栈，并恢复 **DPU 13.0 120 Hz UBWC 直扫与双 `KTZ8869` 背光**，实现 `backboardd` / SpringBoard 流畅硬件合成与横竖屏旋转。
 >
-> **状态（2026-12-25）**：内核侧（KMD/DPU/背光）文件级完成，**文件级门禁全绿**（build #5 + check-undef + check-pac 168/168 AGXAccelerator 槽，见 §6.6）；**Gate 3.1–3.4 待真机**；§6.3 用户态 Metal 路线 A/B 决策推迟至 Gate 3.1 真机轮；真实 GPU 固件 blob 待真机拉取。
+> **状态（2026-12-26）**：Gate 3.1 / 3.2 已通过；Gate 3.3 的桌面交互与 DPU 13.0 线性零拷贝直扫已通过（Run-25/26），但双 `KTZ8869` 亮度滑块与横竖屏旋转仍待复测。Run-26 在修复 Turnip `ir3_spill` 后通过约 280 秒交互/静置验证，零 `backboardd` / `SpringBoard` 崩溃，温控回落 `lvl=0`。**待办**：Gate 3.3 背光/旋转、Gate 3.4（10 分钟 WebGL/3D 长稳）及 `dpu-ubwc` 评估（见 §6.6）。
 
 ### 6.1 闭源 GPU 固件与配置恢复
-- [ ] 准备并强校验 4 个 OPD2513 Adreno 840 固件（`inputs/gpu-fw/`，由 `./scripts/check-inputs.sh` 校验 SHA-256）——**待真机**：当前为 256B 占位（SHA 不匹配），文件级门禁经 `ICELAND_GPU_FW_OPTIONAL=1` 走零长 fallback（GPU 探针运行时惰性，严格 `unixnu build kernel` 仍强制 SHA-256）；真机就绪后从设备 `vendor:/firmware/` 拉取：
+- [x] 准备并强校验 4 个 OPD2513 Adreno 840 固件（`inputs/gpu-fw/`，由 `./scripts/check-inputs.sh` 校验 SHA-256）——真实 blob 已从设备拉取并参与 Run-22..26；Run-22 起 `zap auth=0`、GMU/HFI 握手成功。先前 256B placeholder 与 `ICELAND_GPU_FW_OPTIONAL=1` 零长 fallback 的处理仅为真机前构建记录：
   - `gen80200_gmu.bin`、`gen80200_sqe.fw`、`gen80200_aqe.fw`、`gen80200_zap.mbn`
 - [x] 在 `iceland_ipados27_4k_defconfig` 开启 `CONFIG_XNU_NATIVE_ADRENO=y`。
-- [x] 在 `board-ipados27.toml` `[components]` 恢复 **`ArmSmmu4K`**、**`AdrenoFirmware`**、**`AdrenoPM4`**（内核侧完成）；用户态 **`NativeMetal`**（路线 A）/ **`AdrenoMetal`**（路线 B）待 §6.3 在 Gate 3.1 真机轮决策后加入。
+- [x] 在 `board-ipados27.toml` `[components]` 恢复 **`ArmSmmu4K`**、**`AdrenoFirmware`**、**`AdrenoPM4`**（内核侧完成）；用户态已加入 **`Adreno740`** + **`AdrenoMetal`**（路线 B，Run-23 起实机验证）。
 
 ### 6.2 内核 Adreno 840 KMD 重绑 `24A446` (`IOAcceleratorES`)
 - [x] **改造 `package/build-iceland-adreno840.py`**（对照上游 `UniXNU/scripts/build-adreno740-accelerator.py` 第 41–56 行）——已完成（overlay `device-ipados27/package/`，经 `apply-phase1-fixes.sh` 同步至 clone，构建 #5 实跑通过）：
@@ -259,40 +259,45 @@
 
 > **关键差异提示**：`mzakamin-hub/iceland-gpu-userland` 明确记录了 iPadOS 与 macOS 的服务名差异——iPadOS 用户态默认对接 **`IOAcceleratorES`**（macOS 才改为 `AGXAccelerator`），切勿混入 macOS-only 服务名补丁。
 >
-> **进度（2026-12-24）**：本节整体**推迟至真机轮**——路线决策（A：`UniXNU/NativeMetal` pin `d5cb370`→`7b8620c` + a8xx XML，首选；B：Turnip + AdrenoMetal + mzakamin A840，保底）待 Gate 3.1 真机 KMD/GMU 上电验证后确定；内核侧 KMD（§6.2）已就绪，用户态未接入前 GPU 探针经 `ICELAND_GPU_FW_OPTIONAL=1` 零长 fallback 保持惰性。
+> **初始计划（2026-12-24，已由下方 Run-22..26 结果更新）**：原拟优先评估路线 A，并以 Turnip + AdrenoMetal 为保底；真机 KMD/GMU 验证后实际选定路线 B。
 
-- [ ] **优先路线 A：`UniXNU/NativeMetal`（零 Vulkan / 零 LLVM，长期主力）**【推迟至真机轮，待 Gate 3.1 后决策】
+> **决策与结果（2026-12-26）**：选定**路线 B**（`Mesa Turnip 85fda3b` + `AdrenoMetal / metal2vulkan`，`gpu_backend = "m2v"`，`target = "ios27"`，4 KiB 页），Run-23..26 实机验证通过。路线 A 暂缓：pinned `UniXNU/NativeMetal @ 7b8620c` 仅支持 Gen7（A740/A750 + UBWC 4.0），尚无 Gen8/A840（`0x44050a31`）支持。路线 B 上额外修复了 Turnip 编译器 `ir3_spill` 稠密 `next_use` 数组 OOM 空指针写（`patches/ipados27/mesa-ir3-spill-sparse-next-use.patch`，经 `unixnu-register-ir3-spill-patch.patch` 登记，iPadOS 侧 `mesa-work` 以 APFS CoW 克隆隔离，macOS 线零改动）。
+
+- [ ] **优先路线 A：`UniXNU/NativeMetal`（零 Vulkan / 零 LLVM，长期主力）**【暂缓：等待上游 Gen8/A840 支持】
   - [ ] 基于 `UniXNU/NativeMetal` 最新主线，检入/合并社区 **Gen8 / A8XX 与 iOS 修复 PR**（`PR #95` GPU A2D 旋转与 iOS 修复、`PR #97/#99/#104/#106` `NmGpuProfile` 解耦、Gen8 IR3 编译器、A8XX PM4 发射器）。
   - [ ] 对照 `mzakamin-hub/iceland-gpu-userland` 中的 `packs/a840-builtin.pack` 与 `mesa-shim-a840.patch` 核对 Adreno 840（`0x44050a31`, 18 MiB GMEM, 6 CCU, 3 Slice）特有的硬件寄存器与 UBWC 参数。
   - [ ] 参考 `UniXNU-fuxi`（`[payload.runtime]` `gpu_backend = "native"`, `target = "ios27"`, `build = "24A446"`）构建 `arm64e` iOS/iPadOS Metal bundle 并打入 `gpu-addon`，验证 `4 KiB CPU + 4 KiB GPU` 路径与沙盒私有着色器缓存。
-- [ ] **备选回退路线 B：`Mesa Turnip (Gen8) + AdrenoMetal / metal2vulkan`（验证最充分的保底方案）**【推迟至真机轮，路线 A 受阻时切换】
-  - [ ] 若路线 A 在 A840 + 4K iPadOS 上遇到渲染花屏、旋转崩溃或第三方 `arm64` IPA 兼容阻塞，立即切换本路线。
-  - [ ] 组合 **`mzakamin-hub/iceland-gpu-userland`** 的 A840 硬件补丁（`mesa-shim-a840.patch`、`mesa-iceland-1-bo-finish-order.patch`、`mesa-iceland-2-ir3-round-default.patch`、`mesa-iceland-5-dsb-submit.patch`，**跳过** `adrenoprobed-macos-gate.patch`、`adrenometal-turnip-smoke-macos-service.patch`、`mesa-iceland-4-macos-service.patch`）+ **`zhangxucheng018/UniXNU-ace6t-ios27`** 的 iOS 27 构建方案（`build-ace6t-metal-plugin.sh`、`adrenometal-ace6t.patch`、`turnip-darwin.patch`）。
-  - [ ] 启用 Universal FAT（`arm64 + arm64e`）运行时及横屏 `MTLTextureDescriptor.rotation` 优化，确保原生 `arm64e` 系统进程与 `arm64` 第三方 3D App 均可运行。
+**已选定路线 B（Run-23..26）**：当前工作区的 Turnip + `AdrenoMetal / metal2vulkan` 运行配置已在 OPD2513 的 iPadOS 27 上验证桌面合成与常用 App 交互。Safari WebGL、第三方 3D IPA、横屏优化与完整 `arm64` 第三方兼容仍属于后续验收，不据此宣称完成。
 
 ### 6.4 恢复 DPU 13.0 硬件直扫与双 `KTZ8869` 背光
 - [x] 在显示构建脚本中恢复编译 **`package/IcelandDpuDirect.cpp`**（DPU 13.0 硬件直扫 / 120 Hz VSync / UBWC）和 **`package/power/IcelandBacklight.cpp`**（双 `KTZ8869` QUP3 SE1/SE2 I2C → `AppleARMBacklight`）——已完成（步骤 3）：`IcelandBacklight.o` 直接编译入显示 archive；backlight 探针调用 relocated 至触控脚本生成的 `iceland_power_probe` dispatcher（`IcelandPlatformPower.cpp` 不在显示 archive 编译）；`IcelandDpuDirect.cpp` 以 `('-Oz','-I',pkg)` 编译；保留 stub：`native_ufs_dpu_map/state`、`native_soft_gpu_probe`、`iceland_power_log`；inert stub：`iceland_usbh_ss_held`→0、`iceland_usb_release_qmp_for_dp`、4× `_iceland_wcd939x_dp_{open,close,rd,wr}`→-1；Phase 1 fence/watch/trace 11 个 stub 已移除（adreno archive force-load 强定义）。运行时门禁：`iceland_dpu_direct_start` 需 `dpu-direct=1` + panel 匹配（`panel_pa==0xfc800000`、`3392x2400`、`stride=13568`）；`iceland_backlight_probe` 需 `backlight=1`（已在 kernel_args）。
-- [x] `board-ipados27.toml` `kernel_args` 追加（先不开 `dpu-ubwc` 验证线性直扫，通过后再逐步打开 UBWC）——已完成（45 项含全部 §6.4 所列；`dpu-direct=1` 与 `dpu-ubwc=2` 推迟至真机轮）：
+- [x] `board-ipados27.toml` `kernel_args` 追加 GPU/DPU 初始化配置；Run-25/26 已启用并验证 `dpu-direct=1` 线性直扫，保留 `fb-gpu=1` 回退。`dpu-ubwc=2` 仍关闭，待单独评估：
   - `"offline-mobile-graphics-load=1"`, `"offline-mobile-graphics-client=1"`, `"gpu-power=9"`, `"gpu-metal=1"`, `"gpu-dcvs=1"`, `"gpu-addon=1"`, `"dpu-scanout=2"`, `"dpu-vblank=1"`, `"vsync=120"`, `"fb-gpu=1"`, `"fb-bgra=1"`, `"backlight=1"`（稳定后再试 `"dpu-ubwc=2"`）。
+- [x] **DPU 13.0 线性零拷贝直扫接入 24A446 `NativeLegacyDisplay`（2026-12-26）**：`patches/ipados27/gop-iceland-dpu-direct.patch` 在 `startDirect/flip/directSlot/latchTick/directToBoot/stop` 接入 `iceland_dpu_*`（`IcelandDpuDirect.o` 强定义，weak_import 引用；新增成员无初始化器以保护 C2 构造绑定窗口），`kickOnce/tryStageNext` 加 stride 守卫（`sourceStride != 13568` 自动回退 `fb-gpu=1`）。board 已加 `dpu-direct=1` 并保留 `fb-gpu=1` 作为回退。Run-26 实机 `icedpu: ACTIVE bank=3`，4,988/4,988 帧 BGRA 零拷贝直扫（`copy=0 gpres=0 fail=0`）。
 
-### 6.5 Phase 3 验收关卡（Gate 3.1 ~ Gate 3.4）【全部待真机】
-- [ ] **Gate 3.1（KMD 与 GMU 上电）**【待真机】：开机日志确认 `chip_id=0x44050a31`、`zap auth=0`、GMU/HFI 握手成功、`IOAcceleratorES` 注册成功且无 `gpuIrq` 中断风暴。
-- [ ] **Gate 3.2（首帧硬件渲染与 Fence 回收）**【待真机】：`backboardd` / SpringBoard 加载用户态 Metal bundle 并完成渲染提交，fence 正常 retire（0 GPU hang / SMMU page fault）。
-- [ ] **Gate 3.3（交互、旋转与背光）**【待真机】：桌面 120Hz 滑动、毛玻璃模糊、控制中心亮度调节（双 `KTZ8869`）与横竖屏旋转均无花屏或死锁。
+### 6.5 Phase 3 验收关卡（Gate 3.1 ~ Gate 3.4）
+- [x] **Gate 3.1（KMD 与 GMU 上电）**【✅ Run-22】：开机日志确认 `chip_id=0x44050a31`、`zap auth=0`、GMU/HFI 握手成功、`IOAcceleratorES` 注册成功且无 `gpuIrq` 中断风暴。
+- [x] **Gate 3.2（首帧硬件渲染与 Fence 回收）**【✅ Run-23..26】：`backboardd` / SpringBoard 加载用户态 Metal bundle 并完成渲染提交，fence 正常 retire（0 GPU hang / SMMU page fault）。
+- [ ] **Gate 3.3（交互、旋转与背光）**【部分通过，Run-24..26】：Run-25/26 桌面滑动与 App 交互流畅，DPU 13.0 线性零拷贝直扫无失败；Run-26 修复后约 280 秒测试无 `backboardd` / `SpringBoard` 崩溃。双 `KTZ8869` 亮度滑块与横竖屏旋转尚未复测，完成后再关闭本 Gate。
 - [ ] **Gate 3.4（应用与长稳）**【待真机】：Safari WebGL 与至少一款第三方 3D IPA/Metal 基准连续运行 10 分钟以上无重启，空闲时 GPU 按 DCVS 回落低频。
 
 ### 6.6 Phase 3 进度记录（2026-12-24：文件级门禁全绿，待真机）
 
-> 步骤 1–4 + 文件级门禁步骤 6 已完成并通过；Gate 3.1–3.4 与 §6.3 用户态路线决策需真机 `iceland`（OPD2513）。
+> 原文件级准备/门禁记录保留如下；真机推进结果见本节末尾 Run-22..26 记录。
 
 - [x] **构建 #5 通过（exit 0）**：`ICELAND_GPU_FW_OPTIONAL=1 bash scripts/build-opensource-ipados27.sh` 重链 kernel 成功——`kernel.macho` sha256 `a02bcc3d7b3c9a9beaba0b1372b78f7ad344a788cf363b9ae50ba7ebe34b5bd3`（25,709,336 B，native-only，MH_EXECUTE）。
 - [x] **untyped-PAC 根因修复**：`build-iceland-adreno840.py` 的 `compile_c` 在强制 C 模式回放 C++ recipe 时丢弃 `-mkernel`（该 flag 选择内核 PAC 调用约定：间接调用经 x17 认证 → typed `blraa`）。修复后 `ArmSmmu4KLive.c` 52 个 `blraa`、0 个 `blraaz`；kernel.macho untyped PAC 206 → **10**。剩余 10 个 `blraaz` 全部为 XNU 本体符号（`_dummy_putc`、`_lt_trylock_thread`、`_alternate_debugger_enter`、`_cluster_iodone_finish`、5× `_decmpfs_*`、`_sysctl_test_handler`），与同一上游 XNU 12377 构建的 macOS 参考内核（`checkouts/UniXNU/out/iceland/macos-27.3-26C5035r/`）**逐符号完全一致**——属上游有意的 untyped-PAC 调用点，非移植缺陷，勿"修复"。
 - [x] **`check-undef.py`（build #5）**：OK，exit 0（15 archives、80,991 kernel symbols、0 missing strong/weak；1246 条 duplicate 为 INFO 级，系两个有意的 corecrypto 变体之间）。
 - [x] **`check-pac.py` 24A446 全量门禁（build #5）**：exit 0——586 vtable 槽、211 re-hash discriminator、**168/168 AGXAccelerator 槽**（kernelcache `38e6d9fa5f78`）、0 untyped PAC 指针。门禁判别器以 kernelcache 为准（非名字哈希重算）：`word = 0x8011<<48 | disc(bits32–47) | (target − 0xfffffe0007004000)`；编译产物 word 高 16 位为 `0x8001`，故比较 discriminator 位（32–47）+ 低 32 位地址 sanity；已知 target（槽 0/1/7）fixture 交叉验证。
-- [x] **固件占位策略**：`inputs/gpu-fw/` 4 个 256B 占位 SHA 不匹配 EXPECTED_FIRMWARE；`ICELAND_GPU_FW_OPTIONAL=1` 时发出零长 fallback 符号（`_sym: .byte 0`、`_sym_size: .quad 0`），GPU 探针运行时惰性，strict 构建仍保留 SHA-256 门禁。真机就绪后从设备 `vendor:/firmware/`（OPD2513）拉取真实 blob 并过 `check-inputs.sh`。
-- [x] **可复现性**：a840 源码在 clone git 中 tracked（clean status）；overlay `package/adreno840/` 为空目录占位；overlay→clone 经 `scripts/apply-phase1-fixes.sh` 同步（overlay 脚本编辑后必须先同步再重建；adreno/display/touch 脚本 md5 与 clone 一致）。独立重跑归档：`--tree <tree> --device <clone>` + `ICELAND_GPU_FW_OPTIONAL=1` → 37 对象 → `libAdreno740.a`（3,101,824 B），firmware-stub=4/4 告警符合预期。
-- [ ] **待真机**：Gate 3.1–3.4；§6.3 Metal 路线 A/B 决策；真实 GPU 固件拉取；`dpu-direct=1`/`dpu-ubwc=2` 逐步打开。
+- [x] **固件占位策略（历史构建）**：真机前曾以 256B placeholder + `ICELAND_GPU_FW_OPTIONAL=1` 完成惰性构建；Run-22 起使用从 OPD2513 拉取并校验的真实固件。
+- [x] **可复现性**：Adreno 840 源码与构建脚本同步至 iPadOS overlay；Phase 3 修复通过 `scripts/apply-phase1-fixes.sh` 应用。此前空目录 placeholder 的说明为历史记录，新增的 `IcelandGpuPower.cpp` 已纳入本次归档。
 - [x] **真机轮准备（2026-12-24）**：新增 [`scripts/pull-ipados27-firmware.sh`](scripts/pull-ipados27-firmware.sh)（adb 拉取 GPU/触控/VPU/16GB FDT 至 `inputs/`，与 `EXPECTED_FIRMWARE` 做 SHA-256 对比，`--record-gpu-shas` 可采纳真机哈希并同步 overlay/clone/`check-inputs.sh`）与 [`docs/ipados27-gate-runbook.md`](docs/ipados27-gate-runbook.md)（Gate 1.4–3.4 逐级验收：前置输入表、GPT/UFS 备份红线、IPSW + `--init-data` 首装、逐关判据、Metal 路线决策点、证据与回退）。真机到货即按 runbook 执行。
+- [x] **Run-22..26 实机推进记录（2026-12-26）**：
+  - Run-22（`rawdump-20261226-run22.bin`, SHA-256 `9bd09274…`）：Gate 3.1；Adreno 840 `chip_id=0x44050a31`、`zap auth=0`、GMU/HFI 上电与 `IOAcceleratorES` 可用，GPU fault 计数为零。
+  - Run-23（`rawdump-20261226-run23.bin`, SHA-256 `11060cef…`）：Turnip + AdrenoMetal 首帧与 fence 提交通过（`sub=1201 ret=1201`, `fat=0x0`）；随后日志仍有多次 `backboardd` SIGSEGV，作为后续排障依据，不计入“无崩溃”验收。
+  - Run-24（`rawdump-20261226-run24.bin`, SHA-256 `69bee36e…`）：GPU GOP copy 路径达到 120 Hz；`backboardd` 异常退出造成 hand-off 卡死，动态壁纸空载高帧率造成高温，定位为 Run-25 修复项。
+  - Run-25（`rawdump-20261226-run25.bin`, SHA-256 `1f9126ba…`）：内核 SHA-256 `14763e12…`；`dpu-direct=1` 直扫 active，`dir=3622`、BGRA 全部直扫，`copy=0 gpres=0 fail=0 dlat=0 dfb=0`。`[exc]` 捕获 `backboardd` 在 Turnip `ir3_spill` 的空指针崩溃，促成 Run-26 修复。
+  - Run-26（`rawdump-20261226-run26.bin`, SHA-256 `bc3d34dd…`）：`mesa-ir3-spill-sparse-next-use.patch` 随固件/插件更新；约 280 秒交互与静置验证中，`dir=4988` BGRA 线性直扫，`copy=0 gpres=0 rej=0 fail=0 dlat=0 dfb=0`；`sub=7959 ret=7959`, `fat=0x0`，GPU 低负载回落至 `160 MHz`，温控 `lvl=0`，未见 `backboardd` / `SpringBoard` / `[exc]` 崩溃。Run-26 boot.img SHA-256 `10a6760a…`（kernel 沿用 `14763e12…`）。
 
 ---
 

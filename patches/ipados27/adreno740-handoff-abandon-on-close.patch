@@ -1,0 +1,24 @@
+diff --git a/NativeAdrenoPublish.cpp b/NativeAdrenoPublish.cpp
+--- a/NativeAdrenoPublish.cpp
++++ b/NativeAdrenoPublish.cpp
+@@ -130,5 +130,6 @@
+ extern "C" int boot_log_export_put(uint32_t generation,uint32_t total,uint32_t offset,const void *data,uint32_t size) __attribute__((weak_import));
+ extern "C" {volatile uint32_t native_adreno_export_stats[4];}   /* [0] pieces taken, [1] refused, [2] last generation, [3] its total bytes */
+ extern "C" IOMemoryDescriptor *native_gop_handoff_memory(void);
++extern "C" void native_gop_handoff_abandon(void) __attribute__((weak_import));
+ 
+ /* Mailbox: a last-resort command channel for a sandbox that admits no external-method selector at all. It is one shared page (memory
+@@ -819,5 +820,6 @@
+ IOReturn AGXDeviceUserClient::clientClose()
+ {
+     if(glSurfaceOnly_)releaseGlSurfaceState();
++    if(handoffOnly_) {handoffOnly_=false;if(&native_gop_handoff_abandon)native_gop_handoff_abandon();}
+     dropViews(0);
+     IOLockLock(g.lock);
+@@ -851,5 +853,6 @@
+ void AGXDeviceUserClient::free()
+ {
+     if(glSurfaceOnly_)releaseGlSurfaceState();
++    if(handoffOnly_) {handoffOnly_=false;if(&native_gop_handoff_abandon)native_gop_handoff_abandon();}
+     dropViews(0);
+     if(views_) {IODelete(views_,View,view_capacity_);views_=nullptr;view_capacity_=0;}

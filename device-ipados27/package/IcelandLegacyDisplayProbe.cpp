@@ -593,7 +593,7 @@ extern "C" volatile uint32_t armcpu_smp_running __attribute__((weak_import));
 extern "C" volatile uint32_t armcpu_core_timer[8] __attribute__((weak_import));
 extern "C" volatile uint32_t armcpu_core_sgi[8] __attribute__((weak_import));
 extern "C" void iceland_adreno840_irq_diag(uint32_t out[6]);
-extern "C" volatile uint64_t native_gop_gpu_offers, native_gop_gpu_completions, native_gop_gpu_failures;
+extern "C" volatile uint64_t native_gop_gpu_offers, native_gop_gpu_completions, native_gop_gpu_failures, native_gop_gpu_abandoned;
 extern "C" volatile uint32_t native_data_persist_state, native_data_persist_header;
 extern "C" volatile uint64_t native_data_persist_present, native_data_io_reads, native_data_io_writes, native_ram_block_failures;
 
@@ -655,12 +655,15 @@ void fbStatsReport(void *, wait_result_t) {
     uint64_t prevGpresDone = 0;
     uint64_t prevDirectFlips = 0;
     uint64_t prevVsyncSent = 0;
-    extern volatile uint32_t native_legacy_direct[9] __attribute__((weak_import));
+    extern volatile uint32_t native_legacy_direct[14] __attribute__((weak_import));
     uint64_t freq = 19200000ULL;
     __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(freq));
     if (!freq) freq = 19200000ULL;
-    for (unsigned round = 1; round <= 40; ++round) {
-        IOSleep(5000);
+    unsigned elapsedSec = 0;
+    for (unsigned round = 1; round <= 80; ++round) {
+        const unsigned stepSec = (round <= 40u) ? 5u : 10u;
+        IOSleep(stepSec * 1000u);
+        elapsedSec += stepSec;
         if (round != 2 && round < 7 && !native_legacy_swap_validation_calls && !native_legacy_transfer_calls) continue;
         uint32_t nonzero = 0, sampleMid = 0;
         if (native_legacy_gop_virtual && native_legacy_gop_bytes >= 3392ULL * 2400 * 4) {
@@ -700,11 +703,13 @@ void fbStatsReport(void *, wait_result_t) {
         const uint64_t dDir = dirFlips - prevDirectFlips;
         prevDirectFlips = dirFlips;
         const uint64_t dirFail = (&native_legacy_direct) ? native_legacy_direct[2] : 0ULL;
+        const uint64_t dirLate = (&native_legacy_direct) ? native_legacy_direct[3] : 0ULL;
+        const uint64_t dirFb = (&native_legacy_direct) ? native_legacy_direct[7] : 0ULL;
         (void)lastUs; (void)avgUs; (void)maxUs;
         char line[512];
         snprintf(line, sizeof line,
-                 "[fb] t=%us val=%u(acc=%u rej=%u) xfer=%u(st=0x%x) dir=(%llu +%llu/5s fail=%llu) copy=%llu(+%llu/5s) gpres=(off=%llu done=%llu +%llu/5s fail=%llu fb=%u) vsync=(hz=%u +%llu/5s drop=%llu) px=(nz=%u mid=0x%x) girq=(n=%u fat=0x%x)\n",
-                 round * 5,
+                 "[fb] t=%us val=%u(acc=%u rej=%u) xfer=%u(st=0x%x) dir=(%llu +%llu/%us fail=%llu) copy=%llu(+%llu/%us) gpres=(off=%llu done=%llu +%llu/%us fail=%llu ab=%llu fb=%u) vsync=(hz=%u +%llu/%us drop=%llu) px=(nz=%u mid=0x%x) girq=(n=%u fat=0x%x) fmt=(%u/%u/%u d=%u g=%u/%u) dlat=%llu dfb=%llu\n",
+                 elapsedSec,
                  (unsigned)native_legacy_swap_validation_calls,
                  (unsigned)native_legacy_swap_accepted_count,
                  (unsigned)native_legacy_swap_rejected_count,
@@ -712,24 +717,37 @@ void fbStatsReport(void *, wait_result_t) {
                  (unsigned)native_legacy_transfer_status,
                  (unsigned long long)dirFlips,
                  (unsigned long long)dDir,
+                 stepSec,
                  (unsigned long long)dirFail,
                  (unsigned long long)copyN,
                  (unsigned long long)dCopy,
+                 stepSec,
                  (unsigned long long)native_gop_gpu_offers,
                  (unsigned long long)gpDone,
                  (unsigned long long)dGp,
+                 stepSec,
                  (unsigned long long)native_gop_gpu_failures,
+                 (unsigned long long)native_gop_gpu_abandoned,
                  (unsigned)native_legacy_gpu_fallbacks,
                  (unsigned)vsyncHz,
                  (unsigned long long)dVsync,
+                 stepSec,
                  (unsigned long long)vsyncEvents[3],
                  nonzero, sampleMid,
-                 girq[0], girq[2]);
+                 girq[0], girq[2],
+                 (unsigned)native_legacy_formats[0],
+                 (unsigned)native_legacy_formats[1],
+                 (unsigned)native_legacy_formats[2],
+                 (unsigned)native_legacy_formats[5],
+                 (unsigned)native_legacy_formats[6],
+                 (unsigned)native_legacy_formats[7],
+                 (unsigned long long)dirLate,
+                 (unsigned long long)dirFb);
         fb_opd_puts(line);
         if (round == 2 || (round % 3) == 0) {
             snprintf(line, sizeof line,
                      "[diag] t=%us fb_stg=%u cli=%u(pid=%d st=0x%x %s) data=(ps=%u hdr=%u pres=%llu rd=%llu wr=%llu fail=%llu)\n",
-                     round * 5, (unsigned)native_legacy_stage, (unsigned)native_legacy_client_calls,
+                     elapsedSec, (unsigned)native_legacy_stage, (unsigned)native_legacy_client_calls,
                      native_legacy_client_pid, (unsigned)native_legacy_client_status, native_legacy_client_class,
                      (unsigned)native_data_persist_state, (unsigned)native_data_persist_header,
                      (unsigned long long)native_data_persist_present,
@@ -740,7 +758,7 @@ void fbStatsReport(void *, wait_result_t) {
         if ((round == 7 || round == 12) && &armcpu_smp_running && &armcpu_core_timer && &armcpu_core_sgi) {
             snprintf(line, sizeof line,
                      "[smp] t=%us run=%u tmr=[%u,%u,%u,%u,%u,%u,%u,%u] ipi=[%u,%u,%u,%u,%u,%u,%u,%u]\n",
-                     round * 5, (unsigned)armcpu_smp_running,
+                     elapsedSec, (unsigned)armcpu_smp_running,
                      (unsigned)armcpu_core_timer[0], (unsigned)armcpu_core_timer[1],
                      (unsigned)armcpu_core_timer[2], (unsigned)armcpu_core_timer[3],
                      (unsigned)armcpu_core_timer[4], (unsigned)armcpu_core_timer[5],

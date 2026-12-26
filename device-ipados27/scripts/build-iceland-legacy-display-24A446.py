@@ -713,8 +713,16 @@ extern "C" void boot_log_startup_result(const char *stage, int result) {
 }
 extern "C" void boot_log_process_exit(int pid, const char *name, int status, unsigned space,
                                       uint64_t code, const char *description, unsigned csflags) {
+    struct sheng_exc_record {
+        char name[20];
+        uint32_t pid, type, esr, frames;
+        uint64_t pc, lr, far, ret[12];
+    };
+    extern struct sheng_exc_record sheng_exc_ring[4] __attribute__((weak_import));
+    extern volatile uint32_t sheng_exc_count __attribute__((weak_import));
     static volatile uint32_t exit_logged = 0;
     const char *nm = name ? name : "?";
+    if (!strcmp(nm, "fskitd") && status == 0x100 && space == 0) return;
     const bool key_proc =
         !strcmp(nm, "backboardd") || !strcmp(nm, "SpringBoard") || !strcmp(nm, "launchd") ||
         !strcmp(nm, "WindowServer") || !strcmp(nm, "lsd") || !strcmp(nm, "containermanagerd") ||
@@ -730,6 +738,24 @@ extern "C" void boot_log_process_exit(int pid, const char *name, int status, uns
              nm, pid, status, space, (unsigned long long)code, csflags,
              description ? description : "");
     support_opd_puts(line);
+    if (key_proc && ((status & 0x7f) || space == 2u) && &sheng_exc_ring && &sheng_exc_count) {
+        const uint32_t cnt = sheng_exc_count;
+        for (uint32_t k = 0; k < 4u; ++k) {
+            const struct sheng_exc_record &rec = sheng_exc_ring[(cnt - 1u - k) & 3u];
+            if (rec.pid == (uint32_t)pid && rec.pc) {
+                snprintf(line, sizeof(line),
+                         "[exc] %s[%u] type=0x%x esr=0x%x pc=0x%llx lr=0x%llx far=0x%llx bt=[0x%llx,0x%llx,0x%llx,0x%llx]\\n",
+                         rec.name, rec.pid, rec.type, rec.esr,
+                         (unsigned long long)rec.pc, (unsigned long long)rec.lr, (unsigned long long)rec.far,
+                         (unsigned long long)(rec.frames > 0u ? rec.ret[0] : 0ULL),
+                         (unsigned long long)(rec.frames > 1u ? rec.ret[1] : 0ULL),
+                         (unsigned long long)(rec.frames > 2u ? rec.ret[2] : 0ULL),
+                         (unsigned long long)(rec.frames > 3u ? rec.ret[3] : 0ULL));
+                support_opd_puts(line);
+                break;
+            }
+        }
+    }
 }
 extern "C" void boot_log_panic_record(const char *, va_list *, unsigned long) {}
 extern "C" volatile uint32_t boot_log_rounds = 0;

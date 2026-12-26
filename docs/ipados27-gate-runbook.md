@@ -172,7 +172,7 @@ fastboot boot "$OUT/boot/boot.img"
 
 ## 6. Gate 2.3（SpringBoard 真机交互）
 
-- [ ] 触摸滑动解锁、切换主屏、点击"设置"并上下滚动（**进展**：Run-21 底部上滑进入主界面已通，但主屏 App 图标点击尚无响应，待采 Run-21 `rawdump` 及 Phase 3 GPU 加速排查）。
+- [x] 触摸滑动解锁、切换主屏、点击“设置”并上下滚动：Run-23..26 已实机验证主屏滑动及设置、照片、地图、小组件交互流畅。
 - [ ] 物理电源键可息屏/亮屏或呼出关机界面；音量键弹出音量条（ADT buttons 节点 +
       `buttons=1`/`offline-key-events=1`）。
 
@@ -180,29 +180,27 @@ fastboot boot "$OUT/boot/boot.img"
 
 开机日志逐项确认：
 
-- [ ] `chip_id=0x44050a31`（Adreno 840 / a8xx）。
-- [ ] `zap auth=0`（zap 认证通过）。
-- [ ] GMU/HFI 握手成功（`IcelandGmu`/`IcelandHfi` 上电序列无错）。
-- [ ] `IOAcceleratorES` 注册成功（168 虚拟槽基类，见 ABI fixture `ioaccelerator-base-abi-24A446.json`）。
-- [ ] 无 `gpuIrq` 中断风暴。
+- [x] `chip_id=0x44050a31`（Adreno 840 / a8xx），Run-22。
+- [x] `zap auth=0`（zap 认证通过），Run-22。
+- [x] GMU/HFI 握手成功（`IcelandGmu`/`IcelandHfi` 上电序列无错），Run-22..26。
+- [x] `IOAcceleratorES` 注册成功（168 虚拟槽基类，见 ABI fixture `ioaccelerator-base-abi-24A446.json`），Run-22..26。
+- [x] 无 GPU fault/中断风暴（Run-22..26 `fat=0x0`）。
 
-**决策（PLAN §6.3）**：Gate 3.1 通过后立即定用户态路线——
-路线 A（首选）：`UniXNU/NativeMetal` pin `d5cb370`→`7b8620c` + a8xx XML；
-路线 B（保底）：Turnip + AdrenoMetal + mzakamin A840（参考 `repos-m2.env` pins）。
-决策前 GPU 探针经零长 fallback 保持惰性（`ICELAND_GPU_FW_OPTIONAL=1` 构建）；决策后按路线接入。
+**路线决策（Run-23..26）**：选定 Turnip + AdrenoMetal / `metal2vulkan`（`gpu_backend = "m2v"`、`target = "ios27"`、4 KiB 页）。当前 pinned `UniXNU/NativeMetal @ 7b8620c` 仅支持 Gen7，暂不支持 A840/Gen8。
 
 ## 8. Gate 3.2（首帧硬件渲染与 Fence 回收）
 
-- [ ] `backboardd` / SpringBoard 加载用户态 Metal bundle 并完成渲染提交。
-- [ ] fence 正常 retire：**0 GPU hang / 0 SMMU page fault**（`ArmSmmu4K` 4K 页表无 fault 日志）。
+- [x] `backboardd` / SpringBoard 加载用户态 Metal bundle 并完成渲染提交（Run-23..26）。
+- [x] fence 正常 retire：Run-26 `sub=7959 ret=7959`, `fat=0x0`，无 SMMU fault。
 
 ## 9. Gate 3.3（交互、旋转与背光）
 
-- [ ] 桌面 120Hz 滑动（`vsync=120`）无花屏；毛玻璃模糊正常。
-- [ ] 控制中心亮度调节生效（双 `KTZ8869`，`backlight=1` + `IcelandBacklight.o`）。
-- [ ] 横竖屏旋转（DPU 13.0，`dpu-scanout=2`/`dpu-vblank=1`）无花屏或死锁。
-- [ ] 此关通过后逐步打开 `dpu-direct=1`、`dpu-ubwc=2`（board toml `kernel_args` 或
-      `--kernel-arg` 追加，逐项重编重测，不一次全开）。
+- [x] 桌面滑动与 App 交互流畅（Run-25/26），DPU 13.0 `dpu-direct=1` 线性零拷贝直扫稳定；Run-26 `dir=4988`、`copy=0 gpres=0 fail=0`。
+- [ ] 控制中心亮度调节生效（双 `KTZ8869`，`backlight=1` + `IcelandBacklight.o`）——待实机复测。
+- [ ] 横竖屏旋转（DPU 13.0，`dpu-scanout=2`/`dpu-vblank=1`）无花屏或死锁——待实机复测。
+- [ ] `dpu-ubwc=2` 独立评估；当前保持关闭，避免与已验证的线性直扫混测。
+
+> **Run-22..26 实机经验（2026-12-26）**：Run-25 修复 GOP `0x4148` hand-off 释放并加入 `wallpaper-freeze=1`；`dpu-direct=1` 使用 stride guard，不兼容时可退回 `fb-gpu=1`；Run-25 `[exc]` 定位 Turnip `ir3_spill` 空指针写，Run-26 以稀疏 `next_use` 补丁修复，并通过 APFS CoW 隔离 iPadOS `mesa-work`，避免改动 macOS checkout。
 
 ## 10. Gate 3.4（应用与长稳）
 

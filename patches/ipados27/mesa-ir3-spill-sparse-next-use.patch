@@ -1,0 +1,342 @@
+diff --git a/src/freedreno/ir3/ir3_spill.c b/src/freedreno/ir3/ir3_spill.c
+--- a/src/freedreno/ir3/ir3_spill.c
++++ b/src/freedreno/ir3/ir3_spill.c
+@@ -66,9 +66,16 @@
+    bool can_rematerialize;
+ };
+ 
++struct next_use_entry {
++   unsigned name;
++   unsigned dist;
++};
++
+ struct ra_spill_block_state {
+-   unsigned *next_use_end;
+-   unsigned *next_use_start;
++   struct next_use_entry *next_use_end;
++   struct next_use_entry *next_use_start;
++   unsigned next_use_end_count;
++   unsigned next_use_start_count;
+ 
+    unsigned cycles;
+ 
+@@ -197,13 +204,39 @@
+    return 1 + instr->repeat;
+ }
+ 
++static struct next_use_entry *
++find_next_use_entry(struct next_use_entry *entries, unsigned count,
++                    unsigned name)
++{
++   unsigned lo = 0, hi = count;
++   while (lo < hi) {
++      unsigned mid = lo + (hi - lo) / 2;
++      if (entries[mid].name < name)
++         lo = mid + 1;
++      else if (entries[mid].name > name)
++         hi = mid;
++      else
++         return &entries[mid];
++   }
++   return NULL;
++}
++
++static inline unsigned
++add_next_use_dist(unsigned dist, unsigned block_distance)
++{
++   if (dist >= UINT_MAX - 1 || block_distance >= UINT_MAX - 1 - dist)
++      return UINT_MAX - 1;
++   return dist + block_distance;
++}
++
+ static bool
+ compute_block_next_distance(struct ra_spill_ctx *ctx, struct ir3_block *block,
+                             unsigned *tmp_next_use)
+ {
+    struct ra_spill_block_state *state = &ctx->blocks[block->index];
+-   memcpy(tmp_next_use, state->next_use_end,
+-          ctx->live->definitions_count * sizeof(*tmp_next_use));
++   for (unsigned k = 0; k < state->next_use_end_count; k++) {
++      tmp_next_use[state->next_use_end[k].name] = state->next_use_end[k].dist;
++   }
+ 
+    unsigned cycle = state->cycles;
+    foreach_instr_rev (instr, &block->instr_list) {
+@@ -238,8 +271,20 @@
+       }
+    }
+ 
+-   memcpy(state->next_use_start, tmp_next_use,
+-          ctx->live->definitions_count * sizeof(*tmp_next_use));
++   for (unsigned k = 0; k < state->next_use_start_count; k++) {
++      state->next_use_start[k].dist = tmp_next_use[state->next_use_start[k].name];
++   }
++
++   for (unsigned k = 0; k < state->next_use_end_count; k++) {
++      tmp_next_use[state->next_use_end[k].name] = UINT_MAX;
++   }
++   foreach_instr (instr, &block->instr_list) {
++      if (instr->opc == OPC_META_PHI)
++         continue;
++      ra_foreach_src (src, instr) {
++         tmp_next_use[src->def->name] = UINT_MAX;
++      }
++   }
+ 
+    bool progress = false;
+    for (unsigned i = 0; i < block->predecessors_count; i++) {
+@@ -254,28 +299,43 @@
+       bool loop_exit = pred->loop_depth < block->loop_depth;
+       unsigned block_distance = pred_state->cycles + (loop_exit ? 100000 : 0);
+ 
+-      for (unsigned j = 0; j < ctx->live->definitions_count; j++) {
+-         if (state->next_use_start[j] < UINT_MAX &&
+-             state->next_use_start[j] + block_distance <
+-             pred_state->next_use_end[j]) {
+-            pred_state->next_use_end[j] = state->next_use_start[j] +
+-               block_distance;
+-            progress = true;
++      unsigned s = 0, p = 0;
++      while (s < state->next_use_start_count && p < pred_state->next_use_end_count) {
++         if (pred_state->next_use_end[p].name < state->next_use_start[s].name) {
++            p++;
++         } else if (pred_state->next_use_end[p].name > state->next_use_start[s].name) {
++            s++;
++         } else {
++            unsigned d = state->next_use_start[s].dist;
++            if (d < UINT_MAX) {
++               unsigned nd = add_next_use_dist(d, block_distance);
++               if (nd < pred_state->next_use_end[p].dist) {
++                  pred_state->next_use_end[p].dist = nd;
++                  progress = true;
++               }
++            }
++            s++;
++            p++;
+          }
+       }
+ 
+       foreach_instr (phi, &block->instr_list) {
+          if (phi->opc != OPC_META_PHI)
+             break;
+-         if (!phi->srcs[i]->def)
++         if (!phi->srcs[i]->def || !ra_reg_is_dst(phi->dsts[0]) ||
++             !ra_reg_is_src(phi->srcs[i]))
+             continue;
+          unsigned src = phi->srcs[i]->def->name;
+-         if (phi->dsts[0]->next_use < UINT_MAX &&
+-             phi->dsts[0]->next_use + block_distance <
+-             pred_state->next_use_end[src]) {
+-            pred_state->next_use_end[src] = phi->dsts[0]->next_use +
+-               block_distance;
+-            progress = true;
++         if (phi->dsts[0]->next_use < UINT_MAX) {
++            struct next_use_entry *entry =
++               find_next_use_entry(pred_state->next_use_end,
++                                   pred_state->next_use_end_count, src);
++            unsigned nd = add_next_use_dist(phi->dsts[0]->next_use,
++                                            block_distance);
++            if (entry && nd < entry->dist) {
++               entry->dist = nd;
++               progress = true;
++            }
+          }
+       }
+    }
+@@ -283,18 +343,60 @@
+    return progress;
+ }
+ 
+-static void
++static bool
+ compute_next_distance(struct ra_spill_ctx *ctx, struct ir3 *ir)
+ {
++   unsigned defs_count = ctx->live->definitions_count;
++   unsigned bitset_words = BITSET_WORDS(defs_count);
++   size_t total_in = 0, total_out = 0;
+    for (unsigned i = 0; i < ctx->live->block_count; i++) {
+-      ctx->blocks[i].next_use_start =
+-         ralloc_array(ctx, unsigned, ctx->live->definitions_count);
+-      ctx->blocks[i].next_use_end =
+-         ralloc_array(ctx, unsigned, ctx->live->definitions_count);
+-
+-      for (unsigned j = 0; j < ctx->live->definitions_count; j++) {
+-         ctx->blocks[i].next_use_start[j] = UINT_MAX;
+-         ctx->blocks[i].next_use_end[j] = UINT_MAX;
++      unsigned in_cnt = __bitset_count(ctx->live->live_in[i], bitset_words);
++      unsigned out_cnt = __bitset_count(ctx->live->live_out[i], bitset_words);
++      if (in_cnt > SIZE_MAX - total_in || out_cnt > SIZE_MAX - total_out)
++         return false;
++      ctx->blocks[i].next_use_start_count = in_cnt;
++      ctx->blocks[i].next_use_end_count = out_cnt;
++      total_in += in_cnt;
++      total_out += out_cnt;
++   }
++   if (total_in > SIZE_MAX / sizeof(struct next_use_entry) ||
++       total_out > SIZE_MAX / sizeof(struct next_use_entry))
++      return false;
++
++   struct next_use_entry *start_pool = total_in ?
++      ralloc_size(ctx, total_in * sizeof(struct next_use_entry)) : NULL;
++   struct next_use_entry *end_pool = total_out ?
++      ralloc_size(NULL, total_out * sizeof(struct next_use_entry)) : NULL;
++   unsigned *tmp_next_use = defs_count ?
++      ralloc_array(NULL, unsigned, defs_count) : NULL;
++   if ((total_in && !start_pool) || (total_out && !end_pool) ||
++       (defs_count && !tmp_next_use)) {
++      ralloc_free(end_pool);
++      ralloc_free(tmp_next_use);
++      return false;
++   }
++
++   size_t in_off = 0, out_off = 0;
++   for (unsigned i = 0; i < ctx->live->block_count; i++) {
++      struct ra_spill_block_state *state = &ctx->blocks[i];
++      state->next_use_start = state->next_use_start_count ?
++         start_pool + in_off : NULL;
++      state->next_use_end = state->next_use_end_count ?
++         end_pool + out_off : NULL;
++      in_off += state->next_use_start_count;
++      out_off += state->next_use_end_count;
++
++      unsigned k = 0, name;
++      BITSET_FOREACH_SET (name, ctx->live->live_in[i], defs_count) {
++         state->next_use_start[k].name = name;
++         state->next_use_start[k].dist = UINT_MAX;
++         k++;
++      }
++      k = 0;
++      BITSET_FOREACH_SET (name, ctx->live->live_out[i], defs_count) {
++         state->next_use_end[k].name = name;
++         state->next_use_end[k].dist = UINT_MAX;
++         k++;
+       }
+    }
+ 
+@@ -309,8 +411,8 @@
+       }
+    }
+ 
+-   unsigned *tmp_next_use =
+-      ralloc_array(ctx, unsigned, ctx->live->definitions_count);
++   for (unsigned j = 0; j < defs_count; j++)
++      tmp_next_use[j] = UINT_MAX;
+ 
+    bool progress = true;
+    while (progress) {
+@@ -319,6 +421,14 @@
+          progress |= compute_block_next_distance(ctx, block, tmp_next_use);
+       }
+    }
++
++   for (unsigned i = 0; i < ctx->live->block_count; i++) {
++      ctx->blocks[i].next_use_end = NULL;
++      ctx->blocks[i].next_use_end_count = 0;
++   }
++   ralloc_free(end_pool);
++   ralloc_free(tmp_next_use);
++   return true;
+ }
+ 
+ static bool
+@@ -489,7 +599,7 @@
+    interval_add(_ctx, _child);
+ }
+ 
+-static void
++static bool
+ spill_ctx_init(struct ra_spill_ctx *ctx, struct ir3_shader_variant *v,
+                struct ir3_liveness *live)
+ {
+@@ -499,6 +609,8 @@
+    struct ra_spill_interval *intervals =
+       rzalloc_array(ctx, struct ra_spill_interval,
+                     ctx->live->definitions_count);
++   if (ctx->live->definitions_count && (!ctx->intervals || !intervals))
++      return false;
+    for (unsigned i = 0; i < ctx->live->definitions_count; i++)
+       ctx->intervals[i] = &intervals[i];
+ 
+@@ -510,6 +622,7 @@
+    ctx->reg_ctx.interval_add = interval_add;
+    ctx->reg_ctx.interval_delete = interval_delete;
+    ctx->reg_ctx.interval_readd = interval_readd;
++   return true;
+ }
+ 
+ static void
+@@ -1345,8 +1458,11 @@
+    struct ra_spill_interval *interval = ctx->intervals[def->name];
+    ra_spill_interval_init(interval, def);
+    if (ctx->spilling) {
+-      interval->next_use_distance =
+-         ctx->blocks[block->index].next_use_start[def->name];
++      struct ra_spill_block_state *state = &ctx->blocks[block->index];
++      struct next_use_entry *entry =
++         find_next_use_entry(state->next_use_start,
++                             state->next_use_start_count, def->name);
++      interval->next_use_distance = entry ? entry->dist : UINT_MAX;
+    }
+ 
+    ra_spill_ctx_insert(ctx, interval);
+@@ -2155,7 +2271,11 @@
+                   struct ir3_pressure *max_pressure)
+ {
+    struct ra_spill_ctx *ctx = rzalloc(NULL, struct ra_spill_ctx);
+-   spill_ctx_init(ctx, v, live);
++   if (!ctx || !spill_ctx_init(ctx, v, live)) {
++      ralloc_free(ctx);
++      *max_pressure = (struct ir3_pressure){};
++      return;
++   }
+ 
+    foreach_block (block, &v->ir->block_list) {
+       handle_block(ctx, block);
+@@ -2177,12 +2297,19 @@
+ {
+    void *mem_ctx = ralloc_parent(*live);
+    struct ra_spill_ctx *ctx = rzalloc(mem_ctx, struct ra_spill_ctx);
+-   spill_ctx_init(ctx, v, *live);
++   if (!ctx || !spill_ctx_init(ctx, v, *live)) {
++      ralloc_free(ctx);
++      return false;
++   }
+ 
+    ctx->spilling = true;
+ 
+    ctx->blocks = rzalloc_array(ctx, struct ra_spill_block_state,
+                                ctx->live->block_count);
++   if (ctx->live->block_count && !ctx->blocks) {
++      ralloc_free(ctx);
++      return false;
++   }
+    rb_tree_init(&ctx->full_live_intervals);
+    rb_tree_init(&ctx->half_live_intervals);
+ 
+@@ -2190,7 +2317,10 @@
+    ctx->spill_slot = v->pvtmem_size;
+ 
+    add_base_reg(ctx, ir);
+-   compute_next_distance(ctx, ir);
++   if (!compute_next_distance(ctx, ir)) {
++      ralloc_free(ctx);
++      return false;
++   }
+ 
+    unmark_dead(ir);
+ 
+diff --git a/src/freedreno/ir3/ir3_ra.c b/src/freedreno/ir3/ir3_ra.c
+--- a/src/freedreno/ir3/ir3_ra.c
++++ b/src/freedreno/ir3/ir3_ra.c
+@@ -2873,7 +2873,10 @@
+          goto fail;
+       }
+       d("max pressure exceeded, spilling!");
+-      IR3_PASS(v->ir, ir3_spill, v, &live, &limit_pressure);
++      if (!IR3_PASS(v->ir, ir3_spill, v, &live, &limit_pressure)) {
++         d("spilling failed!");
++         goto fail;
++      }
+       ir3_calc_pressure(v, live, &max_pressure);
+ 
+       d("max pressure after spilling:");
