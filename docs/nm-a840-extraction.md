@@ -39,14 +39,29 @@ A840 内容的来源提交（`e6fc480..pr97` 共 28 个提交）：
 
 **0003 验证记录**（均实测通过）：`git apply --check`+apply 对干净 `7b8620c` 工作树通过；`cargo check --offline -p native-metal-schema`（无 feature 与 `--features a830` 两形态）均 `Finished` 无警告；`clang -fsyntax-only -Wall -Wextra` 头文件 + 8 条 `_Static_assert`（新常量/枚举值）通过；`chip.rs` 的 35 个 `ADRENO830_*/ADRENO840_*` import 符号与补全后 `resource.rs` 的 37 个定义 **parity 全通过**（多出的 2 个为 `*_PAGE_BYTES`，chip.rs 未 import，无害）。
 
+### 3.1b pr106 基线补丁（裁决 #3 的执行产物，2026-12-26 收口）
+
+`0003` 面向基线 `7b8620c`；裁决 #3 要求移植进 #106（`0f2855a`）的 `NmGpuProfile` profile-table 形态。以下两份补丁**面向 `0f2855a`**，在 `wt-int`（分支 `integrate-a840`，基于 `0f2855a`）编辑后 `git diff` 生成：
+
+| 文件 | 内容 | 规模 |
+|---|---|---|
+| `0004-schema-a840-pr106-port.patch` | schema 移植进 pr106 profile-table 形态：`resource.rs` 加 `ADRENO840_CHIP_ID`、A840 全套硬件常量（GMEM 18 MiB@`0x0400_0000`/usable `0x00fcc000`、UBWC 6、3 slices/6 CCU、tile align 96×32、tile max 16416×16384、VA start/size 均 `0x1_0000_0000`、`HIGHEST_BANK_BIT=16`、`MACROTILE_MODE=1`、`REG_SIZE_VEC4=128`）、`is_gen8_adreno_chip()`、`ADRENO840_PROFILE`（保守占位：`min_access_length`/`lrz_*`/`vsc_min_bo_bytes`/scanout 四元组填 0，`feature_flags: 0`，`support_flags: PROFILE_KNOWN` 仅识别）、`gpu_profile_for_chip` A840 臂、PixelFormat 4 个加性变体（255/262/554/555）；另补齐 `0001 chip.rs` `use` 清单依赖的 5 个 pr106 缺失符号（`ADRENO830_CHIP_ID_KGSL` 别名镜像 C shim 同值 `0x4405_0001`、`ADRENO830_VA_START/SIZE_DEFAULT`、`ADRENO830_NUM_CCU/SLICES`）。`resource_contract.h` 加 `NM_ADRENO830_CHIP_ID_KGSL` shim + A840 全套 `NM_ADRENO840_*` 宏 + 4 个 NM_FMT 枚举条目 | 187 行（2 文件，**+116/-0 纯加性**） |
+| `0005-backend-lib-iceland-reject-test.patch` | backend `lib.rs` 收口：新增 `iceland_a840_is_recognized_but_rejected_until_gate31` 契约测试（镜像 pr106 既有 A830 拒绝测试 `xnu_backend_resolves_gpu_profile_and_rejects_a830_until_phase2`）：识别契约（profile 入表、18 MiB/UBWC6/`PROFILE_KNOWN`）+ 拒绝契约（`chip_id_override=0x44050a31` 经 `MockXnuTransport::default()` → `new()` 必须 `UnimplementedChip{chip_id, gpu_gen: 8}`）。**不取** pr97 的 gen8 UBWC 门控与 A830 mode-5 策略（裁决排除项） | 47 行（1 文件，+37/-0） |
+
+**0004+0005 验证记录**（均实测通过，`wt-pr106` 纯净树上执行）：两补丁按序 `git apply` 干净套用；`cargo test --offline -p backend-xnu-adreno` **25/25 全绿**（24 原有 + 1 新增，含 A830 拒绝测试镜像对照）；`cargo test --offline -p native-metal-schema -p metal-plan` **51+5 全绿**（PixelFormat 新变体对 `nm_v2_map_mtl_pixel_format` 无回归——映射以 `_ => None` 收尾且无 554/555 臂，pr106 ffi XR10 测试 `552..=555 → 0` 语义保持）；C 头 `clang -fsyntax-only` + 10 条 `_Static_assert` 全绿；`0001 chip.rs` 的 43 符号 `use` 清单与移植后 `resource.rs` **parity 全通过**。
+
+**transport.rs 零改动确认**：pr106 的 `chip_id_override` + `gpu_profile_for_chip_or_default` 机制在 A840 profile 入表后自动处理识别与拒绝路径（mock 的 `GET_DEVICE_INFO` 从 profile 合成 18 MiB/UBWC6 等硬件事实；`MockXnuTransport::default()` 的 `params_flags` 已是 `HOST_IMPORT|OWNED_COHERENT`，正是 pr97 `iceland_a840()` 的 flags 组合）。pr97 的 `device_info_override` 整结构覆盖与 A830-direct 重构（`TransportChannel::Direct`、`direct_call`、删 `call_tunnel_raw`，104 行）不采纳。
+
+**VA 缺口记录（Gate 3.1 待办）**：pr106 mock 的 `GET_DEVICE_INFO` 硬编码 `va_start: ADRENO740_VA_START`（`0x1_0000_0000`）——与 A840 `VA_START_DEFAULT` 巧合同值，离线拒绝测试不受影响；但 `va_size` 取 `ADRENO740_VA_SIZE`（`0xFFFF_0000_0000`）≠ A840 的 `0x1_0000_0000`，真机轮 A840 可执行化时需在 mock 补 `va_size_override` 并确认内核 GetDeviceInfo 返回正确 VA 事实。
+
 ### 3.2 草稿 hunk（`draft-hunks/`，关键词 `840|iceland` 选取，**结构上可 apply，语义上需手工补齐**）
 
 原两份 schema 草稿已由 `0003` 补全取代（2026-12-26）。其余 5 份仍为草稿：
 
 | 文件 | 保留 hunk | 行数 | 已知缺口 |
 |---|---|---|---|
-| `rust__backend-xnu-adreno__src__transport.rs.patch` | 1/17 | 38 | **缺** `device_info_override` 字段声明（结构体 hunk 无关键词未被保留）及 `call_tunnel` 内的 override 使用点；依赖 `chip.rs::a840_device_info_stub` |
-| `rust__backend-xnu-adreno__src__lib.rs.patch` | 3/56 | 292 | A840 Query flags 注释 + gen8 判定散落各处，需人工核对 |
+| `rust__backend-xnu-adreno__src__transport.rs.patch` | 1/17 | 38 | **已裁决弃用**（2026-12-26 收口）：pr106 `chip_id_override`+profile 查找机制自动覆盖 A840 路径，transport.rs 零改动；pr97 的 `device_info_override` 整结构与 A830-direct 重构不采纳。保留仅作溯源 |
+| `rust__backend-xnu-adreno__src__lib.rs.patch` | 3/56 | 292 | **已由 `0005` 取代**（2026-12-26 收口）：A840 收口仅需拒绝契约测试（`0005`），gen8 UBWC 门控与 A830 mode-5 策略明确不取。保留仅作溯源 |
 | `rust__native-metal-v2-ffi__src__lib.rs.patch` | 19/179 | 3053 | iceland NMF3 border 表、empty-batch elision、LRZ scratch 4 MiB 等；与 A830 重构深度交织 |
 | `objc__NativeAdrenoMetalV2__NativeAdrenoMetalV2.mm.patch` | 66/749 | 3642 | `NM_A840_*` 特性开关族（D24S8/ASTC/ETC2/XR10/UBWC_DEPTH/UBWC_TEX/SHARED_UBWC/RT_POLICY_CACHE）、`NOCACHE`/`nm-disk-cache=0`、volatile purge 门控 |
 | `cpp__air-to-nir__…__air_to_nir_cabi.h.patch` | 2/12 | 30 | Gen8 IR3 编译入口（与 #106 同区域，注意先后） |
@@ -54,18 +69,22 @@ A840 内容的来源提交（`e6fc480..pr97` 共 28 个提交）：
 ## 4. 建议套用顺序（相对 `7b8620c`）
 
 1. **先合 #106**（`mergeable=true`，58 文件 +7430/-707）：`NmGpuProfile` 解耦 + Mesa `6faf5977` pin + `a8xx_*.xml.h` + Gen8 IR3。这是 A840 常量的宿主表。
-2. **再套 `0001` + `0003`**（核心新文件 + schema 补全）：`chip.rs` 从 `native_metal_schema` import 35 个 `ADRENO830_*/ADRENO840_*` 符号，全部由 `0003` 提供（parity 已验证）。**注意与 #106 的冲突**：#106 把 `is_supported_adreno_chip` 重写为 `NmGpuProfile` 表版且 `ADRENO830_CHIP_ID=0x4405_0001`（无 `_KGSL` 变体），`0003` 改的是基线 chip-id 匹配版且定义 `0x4405_0000`+`_KGSL 0x4405_0001` 双 ID——**两者对同一函数/常量给出不同定义，无法叠加**。若 #106 先行，`0003` 的 `resource.rs` hunk 需手工重排为 profile-table 形态（见 §5 第 3 条）。
-3. **PM4 后端二选一**：`0002`（#97 的 `pm4-a8xx`+`pm4-a830` 独立目录路线）vs #104 的 `cpp/pm4-a740/*_a830.*` 同目录路线。**不要同时合**。既然目标是 A840 且 #97 已有 `a8xx_gen2` 分型与 iceland 开关族，建议以 `0002` 为蓝本。
-4. **手工补齐 draft-hunks**：按 §3.2 缺口表逐文件补全（transport 的字段声明、ffi/objc 的交织区），每补一块跑对应的 `a8xx_*_test`（#97 自带 6 个路由/性能测试，已含在 `0002`）。
+2. **再套 `0004` + `0005` + `0001`**（**已完成收口，2026-12-26**）：
+   - `0004`（schema 移植进 pr106 profile-table，裁决 #3 执行产物）+ `0005`（backend 拒绝契约测试）已在纯净 `0f2855a` 树上验证套用并全绿（§3.1b），两者纯加性、互不冲突。
+   - `0001`（chip.rs 等核心新文件）：其 `use` 清单 43 符号全部由 `0004` 提供（parity 已验证），但 chip.rs 在 #97 中的接线（`mod chip;`）位于被舍弃的 lib.rs 重构内——**套 `0001` 时 chip.rs 暂不接线**（未接线的 `mod` 文件不编译，无风险）；待真机轮 A8XX emitter 启用时再决定接线形态。
+   - **`0003` 不再需要**（基线形态补丁，仅当不走 #106 路线时使用；裁决 #3 选择了 #106 路线）。
+3. **PM4 后端二选一**：`0002`（#97 的 `pm4-a8xx`+`pm4-a830` 独立目录路线）vs #104 的 `cpp/pm4-a740/*_a830.*` 同目录路线。**不要同时合**。既然目标是 A840 且 #97 已有 `a8xx_gen2` 分型与 iceland 开关族，建议以 `0002` 为蓝本（apply check 对 pr106 已通过，与 #106 无冲突）。
+4. **手工补齐剩余 draft-hunks**：ffi `lib.rs`、objc `.mm`、`air_to_nir_cabi.h` 三份（transport/lib.rs 两份已收口，见 §3.2）；每补一块跑对应的 `a8xx_*_test`（#97 自带 6 个路由/性能测试，已含在 `0002`）。
 5. **构建链接入**：`scripts/build-gpu-userland.sh` 增加 `--target ipados27`（服务名 `IOAcceleratorES`，`PLAN.md` §6.3），用 `tools/a830-build-config` 的 `-DNM_ICELAND_BUILD_TAG` 生成缓存键 `+iceland-<tag>`。
 
-## 5. 决策点（三项已于 2026-12-26 裁决；余一项持续阻塞）
+## 5. 决策点（四项已于 2026-12-26 裁决；余一项持续阻塞）
 
 **已裁决（用户 2026-12-26）：**
 
 1. **Mesa 集成策略 → 维持基线 `85fda3b` + `patches/000{3,4,5}`**。理由：`85fda3b` 的 `freedreno_devices.py` 已含 SM8850 条目（`:1306-1325`/`:1396-1415`），沿用可避免升级 `6faf5977` 给现有 Route B（Turnip `85fda3b` 120Hz）引入回归风险，且 Route A / Route B 共享同一 Mesa pin 基线。**遗留验证项**：ir3 补丁 000{3,4,5} 头注释指向 mesa-iceland-nm `8f28923772f1`，合入前需确认其与 `85fda3b` 的派生关系（补丁是否直接适用于 `85fda3b` 树）。
 2. **#97 结构性重写 → 不整体采纳**。-69564 行的 mm/ffi/ir3 跨基线重写（merge-base `e6fc480` 落后 61 提交）维护成本与隐性回归风险过高；继续沿用**从 `7b8620c` 出发逐层打补丁**的增量策略：`0001` + `0002` + `0003` + 剩余 5 份 draft-hunks 收口（优先 `transport.rs`、`backend lib.rs`）。
-3. **#106 vs `0003` schema 冲突 → 移植进 profile-table 形态**。将 `0003` 的 A840 常量、4 个加性枚举与 `is_gen8_adreno_chip` 移植进 #106 的 `NmGpuProfile` 表结构；长期看 profile-table 比散落 chip-id 判断易维护，同时保留 `0003` 针对 A830/A840 的 feature gate 与语义区分（A830 execution-ready 与否按表内 profile 语义裁决，双 ID 问题按内核 GetDeviceInfo 实际回答裁决）。
+3. **#106 vs `0003` schema 冲突 → 移植进 profile-table 形态**。**已执行（2026-12-26 收口）**：产出 `0004`（schema 移植，+116 纯加性）+ `0005`（拒绝契约测试），在纯净 `0f2855a` 树上套用验证全绿（§3.1b）；transport.rs 零改动。A840 profile 采用 `support_flags: PROFILE_KNOWN` 仅识别（见第 4 条）。长期看 profile-table 比散落 chip-id 判断易维护；双 ID 问题（`0x44050000` vs `0x44050001`）以 `_KGSL` 别名 shim 暂悬，按内核 GetDeviceInfo 实际回答最终裁决。
+4. **A840 support_flags → `PROFILE_KNOWN` 仅识别**（用户裁决 2026-12-26）：连 `AIR_IR3` 也不给——A840 的 ir3 路径在 `85fda3b`+补丁上同样未验证。iceland 测试收口为拒绝契约测试（期望 `UnimplementedChip`）；`XNU_SUBMIT`/`PM4_EMIT` 留待 Gate 3.1 真机轮启用。
 
 **持续阻塞（非决策）：** 所有 Route A 产物验证仍被 **Gate 3.1（A840 KMD/GMU 真机上电）** 与 `unixnu` 分区创建阻塞，本补丁集为离线预研产物（与 `PLAN.md` §6.3"推迟至真机轮"一致）。
 
@@ -96,3 +115,23 @@ clang -fsyntax-only -Wall -Wextra -I schema/include    # 头文件 + 8 条 _Stat
 ```
 
 内容来源：常量块逐字取自 pr97（`git diff 7b8620c..pr97 -- schema/`，hunk 2 常量 + hunk 3 枚举区中**仅加性**的 4 行）；未取自 pr97 的部分：SPDX BSD→MIT、ASTC/Etc2 重命名、`NO_CPU_MAP` 删除（破坏性，需全树协同，见 §3.1 取舍说明）。
+
+`0004`/`0005`（pr106 基线，裁决 #3 执行产物）生成与验证方式：
+
+```sh
+# 1. 基于 0f2855a 建集成分支工作树：
+git worktree add ../wt-int -b integrate-a840 0f2855a
+# 2. 手工移植编辑（wt-int 内）：
+#    schema/rust/src/resource.rs: ADRENO840_CHIP_ID + A840 常量块 + is_gen8_adreno_chip
+#      + ADRENO840_PROFILE(PROFILE_KNOWN) + gpu_profile_for_chip A840 臂
+#      + 4 枚举变体 + 5 个 A830 补充符号(KGSL 别名/VA/NUM)
+#    schema/include/native_metal/resource_contract.h: KGSL shim + A840 宏 + 4 NM_FMT 条目
+#    rust/backend-xnu-adreno/src/lib.rs: iceland_a840 拒绝契约测试(镜像 A830 测试)
+# 3. git diff -- schema/ > 0004-...patch ; git diff -- rust/backend-xnu-adreno/src/lib.rs > 0005-...patch
+# 4. 验证（全部通过，wt-pr106 纯净树上执行）：
+git apply 0004-...patch && git apply 0005-...patch        # 按序干净套用
+cargo test --offline -p backend-xnu-adreno                # 25/25（24 原有+1 新增）
+cargo test --offline -p native-metal-schema -p metal-plan # 51+5 全绿
+clang -fsyntax-only -I schema/include + 10 条 _Static_assert
+# 0001 chip.rs 43 符号 use 清单 vs resource.rs parity 校验
+```

@@ -1,0 +1,47 @@
+diff --git a/rust/backend-xnu-adreno/src/lib.rs b/rust/backend-xnu-adreno/src/lib.rs
+index e3182a3..8c32ab1 100644
+--- a/rust/backend-xnu-adreno/src/lib.rs
++++ b/rust/backend-xnu-adreno/src/lib.rs
+@@ -7523,5 +7523,42 @@ mod tests {
+         };
+         assert_eq!(err_unk, XnuAdrenoError::UnsupportedChip(0xDEAD_BEEF));
+     }
++
++    #[test]
++    fn iceland_a840_is_recognized_but_rejected_until_gate31() {
++        use native_metal_schema::{gpu_profile_for_chip, gpu_support_flags, ADRENO840_CHIP_ID};
++
++        // Recognition contract: A840 (SM8850, 0x44050a31) is in the profile table
++        // with its hardware facts, but only PROFILE_KNOWN — no execution capability
++        // is claimed offline (integration ruling, 2026-12-26). XNU_SUBMIT/PM4_EMIT/
++        // UBWC land with the Gate 3.1 real-hardware round.
++        let prof = gpu_profile_for_chip(ADRENO840_CHIP_ID).expect("A840 must be in the table");
++        assert_eq!(prof.gpu_gen, native_metal_schema::GpuGen::A8xx as u32);
++        assert_eq!(prof.gmem_total_bytes, 18 << 20);
++        assert_eq!(prof.gmem_base, 0x0000_0000_0400_0000);
++        assert_eq!(prof.ubwc_version, 6);
++        assert_eq!(prof.support_flags, gpu_support_flags::PROFILE_KNOWN);
++        assert!(!prof.supports_xnu_submit());
++
++        // Rejection contract: the iceland mock shape is HOST_IMPORT | OWNED_COHERENT
++        // (= MockXnuTransport::default()), which safely passes QUERY/GET_DEVICE_INFO;
++        // new() must then fail explicitly at the profile gate until the submit path
++        // exists. (pr97's open-and-allocate iceland test converged here: A840 cannot
++        // open until Gate 3.1 validates the A8XX emitter on real hardware.)
++        let mut tr = MockXnuTransport::default();
++        tr.chip_id_override = Some(ADRENO840_CHIP_ID);
++        let err = match XnuAdrenoBackend::new(tr, 1) {
++            Ok(_) => panic!("Adreno 840 must be rejected until Gate 3.1"),
++            Err(e) => e,
++        };
++        assert!(matches!(
++            err,
++            XnuAdrenoError::UnimplementedChip {
++                chip_id: ADRENO840_CHIP_ID,
++                gpu_gen: 8,
++                ..
++            }
++        ));
++    }
+ }
+ 
