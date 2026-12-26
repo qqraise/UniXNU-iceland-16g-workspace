@@ -177,8 +177,15 @@ OPD2513_WDT_SELFTEST = "1"
 
 [adt.defaults.u32]
 sleep-disabled = 1
-# vmm-present removed: Phase 1 runs the real iPad17,3 identity (chip_id 33090,
-# board-id 12 from the profile) rather than the macOS virtual-platform report.
+# AMFI reads /defaults/vmm-present straight from the device tree: with it set AMFI
+# takes its "Booted in a VM" path and never waits for an ApplePMGRNub this SoC cannot
+# publish (the native kernel has no XNU_SHENG_PMGR bridge). Without it AMFI panics
+# "AMFI: No PMGR?" @ConfigurationSettings.cpp:392 (run-13/run-15). Same bypass as the
+# macOS track (UniXNU-iceland board.toml :134) and the dizi/vermeer device records.
+# Identity side effects (MobileGestalt IsVirtualDevice, CoreBrightness VMBLControl)
+# are a later-gate concern: the macOS track hides daemons via vmm-hide +
+# macos-vmm-present-proc-filter.patch; this track has no such patch yet.
+vmm-present = 1
 "kern.maxvnodes" = 78848
 
 [adt.chosen.u32]
@@ -209,9 +216,10 @@ tools = true
 # rawdump log, the device-verified iceland path). Re-enable only after reserving entry
 # padding in the kernel link layout.
 panic_screen = false
-# The native-only Phase 1 kernel does not build the sheng PMGR bridge
-# (CONFIG_XNU_SHENG_PMGR is off), so disable the symbolic check while keeping
-# pmgr=2 in kernel_args for the payload root contract.
+# The AMFI PMGR bypass is ADT vmm-present (see [adt.defaults.u32]): payload.py's
+# native-root check returns early for vmm-present boards, so pmgr_symbol stays ""
+# and the inert pmgr=2 argument below is kept only for compatibility (the native
+# kernel builds no XNU_SHENG_PMGR bridge, so neither does anything at runtime).
 pmgr_symbol = ""
 # The macOS text_fixups (dyld_shared_cache_arm64e.03 QuartzCore patches) are removed:
 # they target the 26C5035r dyld cache and have no 24A446 counterparts yet.
@@ -236,8 +244,7 @@ kernel_args = [
   "opd2513-panic-reboot=1",
   "native-source-storage=1",
   "native-ufs-root=1",
-  # Native (--skip-prelink) kernel has no XNU_SHENG_PMGR bridge; satisfy the
-  # payload root contract with the inert argument + empty symbol override.
+  # Inert: no XNU_SHENG_PMGR bridge is compiled; AMFI bypass is ADT vmm-present.
   "pmgr=2",
   "data-persist=2",
   "offline-legacy-register=1",
