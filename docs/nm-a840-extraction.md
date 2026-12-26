@@ -77,16 +77,26 @@ A840 内容的来源提交（`e6fc480..pr97` 共 28 个提交）：
 
 **0007 验证记录**（均实测通过，`0f2855a`+`0004`+`0005` 叠加树上执行）：`git apply --check`+`git apply` 干净套用；`cargo test --offline -p native-metal-v2-ffi` 43/43 绿（含新增 `ffi_iceland_a840_is_recognized_but_not_execution_ready_until_gate31`）；`cargo test --offline -p backend-xnu-adreno iceland` 的 `0005` 拒绝契约测试同栈通过。至此 A840 识别链 schema(`0004`)→backend(`0005`)→ffi(`0007`) 三层离线闭环。
 
+### 3.1e objc `.mm` 离线阶段无加性补丁（objc 草稿收口，2026-12-26）
+
+**收口结论：离线阶段 objc 不出补丁**，与 cabi.h/ffi 同因，但更彻底——objc 侧连"识别契约测试"都没有干净的离线锚点。理由三条：
+
+1. **草稿是 `7b8620c→pr97` 跨基线重写**（blob 核验：基 `a2e0ced`=`7b8620c`，新 `5861ab2`=`pr97`），66 hunk/3642 行，objc 文件 48637（基线）→39504（pr97）约 9k 行收缩，结构性重写整体弃用（裁决 #2）。
+2. **A840 加性内容全是执行路径门控**：`NM_V2_A840_FEATURE_ENV` 特性开关族（D24S8/ASTC/ETC2/XR10/UBWC_DEPTH/UBWC_TEX/SHARED_UBWC/MSAA8/YUV/WORKINGSET/BORDER/RT_POLICY_CACHE/FB_SKIP_FIRST）、gen8 纹理布局（`A8XX_TEX_MEMOBJ`/`A8XX_TEX_SAMP`）、border-colour 表 BO、NOCACHE/volatile purge 门控——全部挂在 pr97 独有的 `nm_chip_is_gen8`（定义于 `cpp/pm4-a8xx/…/descriptors_a8xx.h:29`，pr106 objc 不引用）与 pm4-a8xx emitter 上，pr106 无这些机制，属 Gate 3.1 执行路径工作。
+3. **识别行为已免费**：pr106 objc 的 chip→能力路径是 profile 驱动（`.mm:1135` `nm_v2_gpu_profile` → `nm_gpu_profile_for_chip_or_default`），与 ffi 同一条查表路径。`0004` 入表后，objc 拿到 A840 chip 时自动解析出 `gpu_gen=A8xx`、`PROFILE_KNOWN` profile，无需新代码。
+
+**为何也不加 objc 识别契约测试**：objc 运行时测试（`tools/run_objc_tests.py`，host-mock 可离线跑）只暴露 `nm_v2_host_test_*` getter，其中**没有**直接观测 gpu_gen/profile 解析的入口；A840 profile（`PROFILE_KNOWN`，无 `AIR_IR3`）经 `nm_v2_air_compile_flags` 只会走默认回退（与未知 chip 同路径），能断言的仅是弱负向行为，价值不足以立补丁。objc 侧真正的 A840 契约（feature 开关生效、gen8 纹理布局、border 表）须等 Gate 3.1 执行路径落地后再写。
+
 ### 3.2 草稿 hunk（`draft-hunks/`，关键词 `840|iceland` 选取，**结构上可 apply，语义上需手工补齐**）
 
-原两份 schema 草稿已由 `0003` 补全取代（2026-12-26）。其余 5 份中 4 份已收口（transport、backend `lib.rs`、`air_to_nir_cabi.h`、ffi `lib.rs`），余 1 份（objc `.mm`）仍为草稿：
+原两份 schema 草稿已由 `0003` 补全取代（2026-12-26）。其余 5 份全部收口（transport、backend `lib.rs`、`air_to_nir_cabi.h`、ffi `lib.rs`、objc `.mm`），见 §3.2 表与 §3.1c/§3.1d/§3.1e：
 
 | 文件 | 保留 hunk | 行数 | 已知缺口 |
 |---|---|---|---|
 | `rust__backend-xnu-adreno__src__transport.rs.patch` | 1/17 | 38 | **已裁决弃用**（2026-12-26 收口）：pr106 `chip_id_override`+profile 查找机制自动覆盖 A840 路径，transport.rs 零改动；pr97 的 `device_info_override` 整结构与 A830-direct 重构不采纳。保留仅作溯源 |
 | `rust__backend-xnu-adreno__src__lib.rs.patch` | 3/56 | 292 | **已由 `0005` 取代**（2026-12-26 收口）：A840 收口仅需拒绝契约测试（`0005`），gen8 UBWC 门控与 A830 mode-5 策略明确不取。保留仅作溯源 |
 | `rust__native-metal-v2-ffi__src__lib.rs.patch` | 19/179 | 3053 | **已由 `0007` 取代**（2026-12-26 收口，见 §3.1d）：草稿是 `7b8620c→pr97` 跨基线重写，A840 加性内容全埋在 pr97 执行路径机制（`iceland_a840()` mock、`xnu_batch_flags_for_chip`、border_table、Pm4Route、empty-batch elision）中，且 hunk 6 移除 iOS 目标支持（与 ipados27 冲突）。pr106 识别已 profile 驱动，`0004` 入表后 FFI 自动识别；收口仅加识别契约测试。保留仅作溯源 |
-| `objc__NativeAdrenoMetalV2__NativeAdrenoMetalV2.mm.patch` | 66/749 | 3642 | `NM_A840_*` 特性开关族（D24S8/ASTC/ETC2/XR10/UBWC_DEPTH/UBWC_TEX/SHARED_UBWC/RT_POLICY_CACHE）、`NOCACHE`/`nm-disk-cache=0`、volatile purge 门控 |
+| `objc__NativeAdrenoMetalV2__NativeAdrenoMetalV2.mm.patch` | 66/749 | 3642 | **裁决：离线阶段无加性补丁**（2026-12-26 收口，见 §3.1e）：草稿是 `7b8620c→pr97` 跨基线重写（~9k 行收缩），A840 加性内容全是执行路径门控（`NM_A840_*` 特性开关族、gen8 纹理布局、border 表、NOCACHE/purge），挂在 pr97 独有的 `nm_chip_is_gen8`+pm4-a8xx emitter 上，pr106 无这些机制；识别行为经 profile 表（`0004`）已免费，且 objc 无干净离线契约锚点。全部执行路径内容推迟到 Gate 3.1。保留仅作溯源 |
 | `cpp__air-to-nir__include__air_to_nir__air_to_nir_cabi.h.patch` | 2/12 | 30 | **已由 `0006` 取代**（2026-12-26 收口，见 §3.1c）：草稿面向 pr97 旧结构、含破坏性回退（CABI v6→v5、删 `UBO_DIV_SPECS` 等），不可直接套用；`0006` 为 pr106 表形态加性移植（仅识别常量 + 拒绝契约测试）。保留仅作溯源 |
 
 ## 4. 建议套用顺序（相对 `7b8620c`）
@@ -97,7 +107,7 @@ A840 内容的来源提交（`e6fc480..pr97` 共 28 个提交）：
    - `0001`（chip.rs 等核心新文件）：其 `use` 清单 43 符号全部由 `0004` 提供（parity 已验证），但 chip.rs 在 #97 中的接线（`mod chip;`）位于被舍弃的 lib.rs 重构内——**套 `0001` 时 chip.rs 暂不接线**（未接线的 `mod` 文件不编译，无风险）；待真机轮 A8XX emitter 启用时再决定接线形态。
    - **`0003` 不再需要**（基线形态补丁，仅当不走 #106 路线时使用；裁决 #3 选择了 #106 路线）。
 3. **PM4 后端二选一**：`0002`（#97 的 `pm4-a8xx`+`pm4-a830` 独立目录路线）vs #104 的 `cpp/pm4-a740/*_a830.*` 同目录路线。**不要同时合**。既然目标是 A840 且 #97 已有 `a8xx_gen2` 分型与 iceland 开关族，建议以 `0002` 为蓝本（apply check 对 pr106 已通过，与 #106 无冲突）。
-4. **手工补齐剩余 draft-hunks**：仅 objc `.mm` 一份（transport/`lib.rs`/`air_to_nir_cabi.h`/ffi `lib.rs` 四份已收口，见 §3.2 与 §3.1c/§3.1d）。收口方式与 `0006`/`0007` 相同：**从 pr97 提取纯加性 A840 内容，手工移植到 pr106 形态，pr97 的结构性重写整体弃用**（裁决 #2）——objc 侧 ~39k→~31.7k 行的跨基线重写不可直套。objc 草稿的 A840 加性内容为 `NM_A840_*` 特性开关族（D24S8/ASTC/ETC2/XR10/UBWC_DEPTH/UBWC_TEX/SHARED_UBWC/RT_POLICY_CACHE）、`NOCACHE`/`nm-disk-cache=0`、volatile purge 门控；注意 pr97 `.mm:17207` 对 `imm_preamble` 的引用须整体推迟到 Gate 3.1（与 §3.1c 同因）。每补一块跑对应的 `a8xx_*_test`（#97 自带 6 个路由/性能测试，已含在 `0002`）。
+4. **剩余 draft-hunks 全部收口**（transport/`lib.rs`/`air_to_nir_cabi.h`/ffi `lib.rs`/objc `.mm` 五份，见 §3.2 与 §3.1c/§3.1d/§3.1e）。收口方式统一：**从 pr97 提取纯加性 A840 内容，手工移植到 pr106 形态，pr97 的结构性重写整体弃用**（裁决 #2）。产物为 `0006`（cabi.h 识别常量）、`0007`（ffi 识别契约测试）；**objc `.mm` 离线阶段无补丁**（§3.1e：A840 内容全为执行路径门控，识别经 profile 表免费，无干净离线契约锚点）。objc 的 `NM_A840_*` 特性开关族、gen8 纹理布局、border 表、`imm_preamble`（`.mm:17207`）、NOCACHE/purge 门控**整体推迟到 Gate 3.1**，届时随 pm4-a8xx emitter（`0002`）接线后再补，每块跑对应 `a8xx_*_test`（#97 自带 6 个路由/性能测试，已含在 `0002`）。
 5. **构建链接入**：`scripts/build-gpu-userland.sh` 增加 `--target ipados27`（服务名 `IOAcceleratorES`，`PLAN.md` §6.3），用 `tools/a830-build-config` 的 `-DNM_ICELAND_BUILD_TAG` 生成缓存键 `+iceland-<tag>`。
 
 ## 5. 决策点（四项已于 2026-12-26 裁决；余一项持续阻塞）
